@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Bahnhofskarte Europa</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Markiere auf der Europakarte alle Bahnhöfe, an denen du schon warst. Deine Pins bleiben in deinem Browser.">
+<meta property="og:title" content="Bahnhofskarte Europa">
+<meta property="og:description" content="Markiere alle Bahnhöfe, an denen du schon warst.">
+<meta name="theme-color" content="#a9dcf5">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 14v17' stroke='%23123' stroke-width='3'/%3E%3Ccircle cx='16' cy='11' r='10' fill='%23e2231a'/%3E%3Ccircle cx='12.5' cy='7.5' r='3' fill='%23fff' opacity='.7'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="karte"></canvas>
+<canvas id="pins" role="img" aria-label="Karte von Europa mit Bahnhöfen. Länder und Bahnhöfe lassen sich auch über das Suchfeld auswählen."></canvas>
+
+<header>
+  <a id="zurueck" class="schild" href="#" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12H5M12 4l-8 8 8 8"/></svg>Europa</a>
+  <div class="schild">
+    <h1 id="ort">Europa</h1>
+    <p id="prozent" hidden></p>
+    <p id="stand" aria-live="polite"></p>
+  </div>
+</header>
+
+<div id="rechts">
+<form id="suchform" role="search">
+  <input id="suche" type="search" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="treffer" aria-autocomplete="list">
+  <ul id="treffer" role="listbox" aria-label="Treffer" hidden></ul>
+</form>
+<details id="besucht">
+  <summary>Besuchte Bahnhöfe <span id="besuchtZahl"></span></summary>
+  <ul id="besuchte"></ul>
+  <div id="sicherung">
+    <button id="sichern" type="button">In Datei sichern</button>
+    <button id="laden" type="button">Aus Datei laden</button>
+    <input id="ladeDatei" type="file" accept=".json,application/json" hidden>
+    <p id="sicherText" role="status"></p>
+  </div>
+</details>
+</div>
+
+<div id="zoom">
+  <button id="rein" type="button" aria-label="Vergrößern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button id="raus" type="button" aria-label="Verkleinern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+</div>
+
+<div id="hinweis" class="schild" hidden></div>
+
+<section id="tafel" class="schild" aria-live="polite" hidden>
+  <div><h2 id="tafelName"></h2><p id="tafelText"></p></div>
+  <div id="besuch">
+    <label>Besucht am <input id="datum" type="date" min="1900-01-01"></label>
+    <fieldset id="sterne" aria-label="Bewertung"></fieldset>
+  </div>
+  <button id="tafelPin" type="button"></button>
+  <button id="tafelZu" type="button" aria-label="Schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</section>
+
+<footer>Daten: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a> (ODbL), © EuroGeographics, Natural Earth</footer>
+<noscript>Für die Karte muss JavaScript eingeschaltet sein.</noscript>
+
+<script src="data/europa.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
