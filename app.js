@@ -73,7 +73,7 @@ function pruefeBlick() {
   blick = { x0: x0 - rx, y0: y0 - ry, x1: x1 + rx, y1: y1 + ry, k: kam.k * 1.2 };
 }
 
-const laender = EUROPA.laender.map(l => ({ ...l, geo: geometrie(l.form, true), ganz: pfad(geometrie(l.form, true), ALLES), farbe: FARBEN.find(f => f[1].includes(l.id))[0], hub: 0, vHub: 0 }));
+const laender = EUROPA.laender.map(l => ({ ...l, geo: geometrie(l.form, true), ganz: pfad(geometrie(l.form, true), ALLES), farbe: FARBEN.find(f => f[1].includes(l.id))[0], hub: 0, vHub: 0, hell: 0 }));
 const landVon = Object.fromEntries(laender.map(l => [l.id, l]));
 const umland = geometrie(EUROPA.umland, true), seen = geometrie(EUROPA.seen, true);
 // Meer, das zur Küste hin heller wird: einmal grob vorgezeichnet (1 Bildpunkt = 8 km) und dann nur noch vergrößert
@@ -96,14 +96,17 @@ function landGeladen(id, d) { // wird von data/<Land>.js aufgerufen
     for (const b of d.s) { const q = (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2; if (q < nah && a !== b) nah = q; }
     return Math.sqrt(nah);
   }).sort((a, b) => a - b);
-  geladen[id] = { s: d.s, abstand: probe[probe.length >> 1] ?? 1e9, schienen: geometrie(d.r), form: geometrie(d.form, true), alpha: ruhig.matches ? 1 : 0 };
-  if (id === offen) { zeigeStand(); wecke(); }
+  geladen[id] = { s: d.s, abstand: probe[probe.length >> 1] ?? 1e9, schienen: geometrie(d.r), form: geometrie(d.form, true), alpha: 0 };
+  if (id === offen) zeigeStand();
+  if (offen) wecke();
 }
+const bestellt = new Set();
 function lade(id) {
-  if (geladen[id]) return;
+  if (geladen[id] || bestellt.has(id)) return;
+  bestellt.add(id);
   const s = document.createElement('script');
   s.src = `data/${id}.js`;
-  s.onerror = () => { s.remove(); if (offen === id) $('stand').textContent = 'Die Bahnhöfe konnten nicht geladen werden. Der Ordner „data“ muss neben index.html liegen.'; };
+  s.onerror = () => { s.remove(); setTimeout(() => bestellt.delete(id), 3000); if (offen === id) $('stand').textContent = 'Die Bahnhöfe konnten nicht geladen werden. Der Ordner „data“ muss neben index.html liegen.'; };
   document.head.append(s);
 }
 
@@ -111,7 +114,8 @@ function lade(id) {
 
 let W = 0, H = 0, dpr = 1, kopf = 88; // kopf: Höhe der Schilder oben, auf dem Handy je nach Textlänge verschieden
 let offen = null; // Kürzel des geöffneten Landes
-let buehne = null; // zuletzt geöffnetes Land; bleibt gezeichnet, bis der Rückflug vorbei ist
+let wandert = false; // weiter hineingezoomt oder über eine Grenze gezogen: Auch die Nachbarländer zeigen ihre Bahnhöfe
+let einzeln = 1;     // 1 = das offene Land liegt erhaben da, 0 = alle Länder gleich (beim Wandern)
 let fokus = 0;    // 0 = Europa, 1 = Land geöffnet
 const kam = { x: 0, y: 0, k: 0.002, r: 0 };
 let flug = null, zoomZiel = null, schwung = null;
@@ -132,6 +136,7 @@ const matrix = () => {
 };
 
 const EUROPABOX = [-240000, -222000, 235000, 205000];
+const GANZ = laender.reduce((g, { box: b }) => [Math.min(g[0], b[0]), Math.min(g[1], b[1]), Math.max(g[2], b[2]), Math.max(g[3], b[3])], EUROPABOX);
 const HOCHKANT = [-178000, -222000, 158000, 205000]; // Handy: Portugal bis Ukraine füllt die Breite
 function ansicht(id) { // Kamera, bei der Europa bzw. das ganze Land ins Bild passt
   const l = landVon[id], r = l ? l.dreh : 0, c = Math.cos(r), s = Math.sin(r), b = l ? l.box : H > W ? HOCHKANT : EUROPABOX;
@@ -153,9 +158,9 @@ function fliege(ziel, dauer = 1.15) {
   flug = { von: { ...kam }, ziel: { ...kam, ...ziel }, t: 0, dauer: ruhig.matches ? 0.001 : dauer };
   wecke();
 }
-function schiebe(dx, dy) { // Karte um Bildschirmpixel verschieben, Mitte bleibt im Land bzw. in Europa
-  const c = Math.cos(kam.r), s = Math.sin(kam.r), b = offen ? landVon[offen].box : EUROPABOX;
-  // Steht die Mitte schon außerhalb (nach dem Hineinscrollen am Landesrand), darf sie nur nicht weiter hinaus.
+function schiebe(dx, dy) { // Karte um Bildschirmpixel verschieben, die Mitte bleibt in Europa
+  const c = Math.cos(kam.r), s = Math.sin(kam.r), b = offen ? GANZ : EUROPABOX;
+  // Steht die Mitte schon außerhalb, darf sie nur nicht weiter hinaus.
   kam.x = klemme(kam.x - (c * dx + s * dy) / kam.k, Math.min(b[0], kam.x), Math.max(b[2], kam.x));
   kam.y = klemme(kam.y - (-s * dx + c * dy) / kam.k, Math.min(b[1], kam.y), Math.max(b[3], kam.y));
 }
@@ -170,9 +175,26 @@ function zoomeAuf(k, px, py, r = kam.r) { // der Kartenpunkt unter (px, py) blei
 function pruefeStufe(hinein, px, py) {
   if (flug) return;
   const k = ansicht(null).k;
-  if (offen) { if (!hinein && kam.k < Math.max(ansicht(offen).k * 0.6, k)) { nahtlos = true; location.hash = ''; } return; }
+  if (offen) { if (!hinein && kam.k < Math.max(Math.min(ansicht(offen).k * 0.6, wandert ? NACHBARN_AB : 1), k)) { nahtlos = true; location.hash = ''; } return; }
   const id = hinein && kam.k > k * 1.6 && landBei(px, py);
   if (id && kam.k > klemme(ansicht(id).k * 0.6, k * 1.6, k * 3)) { nahtlos = true; location.hash = id; }
+}
+// Beim Wandern zählt das Land in der Bildmitte als geöffnet. Kroatiens Mitte liegt in Bosnien: Wer nur Kroatien ansieht, bleibt
+// deshalb dort, bis die Mitte den ganzen Umkreis des Landes verlässt.
+const NACHBARN_AB = 0.014; // Pixel je Einheit; weiter draußen wären es zu viele Bahnhöfe auf einmal
+function pruefeMitte() {
+  if (kam.k > ansicht(offen).k * 1.4) wandert = true;
+  const b = landVon[offen].box;
+  if (!wandert && kam.x > b[0] && kam.x < b[2] && kam.y > b[1] && kam.y < b[3]) return;
+  const id = landBei(W / 2, H / 2);
+  if (id && id !== offen) { nahtlos = wandert = true; location.replace('#' + id); } // replace: „Zurück“ im Browser führt nicht durch jedes gestreifte Land
+}
+function nordenBei(x, y) { // Drehung, bei der an diesem Ort Norden oben ist: Projektion aus tools/daten-bauen.mjs umkehren und ein Stück nach Norden gehen
+  const S = Math.sin(52 * Math.PI / 180), C = Math.cos(52 * Math.PI / 180), r = Math.hypot(x, y) || 1, c = 2 * Math.asin(r / 2 / 637100), s = Math.sin(c);
+  const breite = Math.asin(Math.cos(c) * S - y * s * C / r), laenge = Math.atan2(x * s, r * C * Math.cos(c) + y * S * s);
+  const punkt = b => { const k = 1 / Math.sqrt(1 + S * Math.sin(b) + C * Math.cos(b) * Math.cos(laenge)); return [k * Math.cos(b) * Math.sin(laenge), k * (C * Math.sin(b) - S * Math.cos(b) * Math.cos(laenge))]; };
+  const [x0, y0] = punkt(breite), [x1, y1] = punkt(breite + 1e-4);
+  return -Math.atan2(x1 - x0, y1 - y0);
 }
 function zoome(faktor, px = W / 2, py = H / 2) {
   if (flug) return;
@@ -216,7 +238,8 @@ const pinVon = id => pins.find(p => p.id === id && !p.weg);
 
 function setzePin(s) {
   pins = pins.filter(p => p.id !== s[0]);
-  pins.push(neuerPin(s[0], [offen, s[1], s[2], s[3], ...entfernt.get(s[0]) ?? []], ruhig.matches ? 1 : 0));
+  const land = Object.keys(geladen).find(id => geladen[id].s.some(t => t[0] === s[0])) ?? offen;
+  pins.push(neuerPin(s[0], [land, s[1], s[2], s[3], ...entfernt.get(s[0]) ?? []], ruhig.matches ? 1 : 0));
   nachAenderung();
 }
 function entfernePin(id) {
@@ -394,7 +417,9 @@ function zeichneKarte() {
   pruefeBlick();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = MEER; ctx.fillRect(0, 0, grund.width, grund.height);
-  const m = matrix(), b = fokus > 0 ? buehne : null, d = geladen[b];
+  // Länder, deren Bahnhöfe gerade zu sehen sind; das offene zuletzt, damit sein Schatten auf die Nachbarn fällt
+  const nah = fokus > 0 ? laender.filter(l => geladen[l.id]?.alpha > 0).sort((a, b) => (a.id === offen) - (b.id === offen)) : [];
+  const m = matrix(), farbe = l => rgb(l.farbe, GEDIMMT, 0.6 * fokus * (1 - l.hell));
   ctx.setTransform(...m);
   ctx.drawImage(meerbild, ...MEERBOX);
   ctx.lineJoin = 'round';
@@ -403,18 +428,23 @@ function zeichneKarte() {
   ctx.fillStyle = ctx.strokeStyle = rgb(UMLAND); ctx.lineWidth = fuge;
   ctx.fill(pfad(umland), 'evenodd'); if (fuge) ctx.stroke(pfad(umland));
   for (const l of laender) {
-    if (l.id === b && d) continue;
+    if (nah.includes(l)) continue;
     // Ein angehobenes Land hinterlässt eine dunkle Aussparung.
-    ctx.fillStyle = ctx.strokeStyle = l.hub > 0.01 && !fokus ? rgb(l.farbe, SCHATTEN, 0.75 * klemme(l.hub, 0, 1)) : rgb(l.farbe, GEDIMMT, l.id === b ? 0 : 0.6 * fokus);
-    ctx.fill(pfad(l.geo), 'evenodd'); if (fuge && l.id !== b) ctx.stroke(pfad(l.geo));
+    ctx.fillStyle = ctx.strokeStyle = l.hub > 0.01 && !fokus ? rgb(l.farbe, SCHATTEN, 0.75 * klemme(l.hub, 0, 1)) : farbe(l);
+    ctx.fill(pfad(l.geo), 'evenodd'); if (fuge && l.id !== offen) ctx.stroke(pfad(l.geo));
   }
   ctx.lineWidth = 1.5 / kam.k;
-  for (const l of laender) if (l.id !== b) { ctx.strokeStyle = rgb(l.farbe.map(v => v * 0.62), l.farbe, 0.5 * fokus); ctx.stroke(pfad(l.geo)); } // Grenze im dunkleren Ton des Landes
-  if (d) zeichneLand(landVon[b], pfad(d.form), rgb(landVon[b].farbe), 5 * fokus);
+  const grenze = (l, geo, t) => { ctx.strokeStyle = rgb(l.farbe.map(v => v * 0.62), l.farbe, t); ctx.stroke(pfad(geo)); }; // im dunkleren Ton des Landes
+  for (const l of laender) if (!nah.includes(l)) grenze(l, l.geo, 0.5 * fokus);
+  for (const l of nah) zeichneLand(l, pfad(geladen[l.id].form), farbe(l), l.id === offen || !offen ? 5 * fokus * einzeln : 0);
   ctx.setTransform(...m);
+  ctx.lineWidth = 1.5 / kam.k;
+  if (einzeln < 1) for (const l of nah) grenze(l, geladen[l.id].form, 0.3 + 0.7 * einzeln);
   ctx.fillStyle = KUESTE; ctx.fill(pfad(seen), 'evenodd');
 
-  if (d) zeichneBahnhoefe(d, landVon[b]);
+  sichtbar = [];
+  const belegt = [];
+  for (const l of laender) if (nah.includes(l)) zeichneBahnhoefe(geladen[l.id], l, belegt);
   if (fokus < 1) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1 - fokus;
@@ -453,17 +483,17 @@ function zeichneLandname(l) {
   if (l.besucht) { ctx.font = schrift(Math.max(px * 0.8, 10)); text(ctx, anteil(l), x, y + px * 0.6, hof); }
 }
 
-let sichtbar = []; // [Index, x, y] der Stationen im Bild, wichtigste zuerst
+let sichtbar = []; // [Station, x, y, Rang im Land von 0 bis 1] aller Stationen im Bild
 const breiten = new Map();
-function zeichneBahnhoefe(d, l) {
+function zeichneBahnhoefe(d, l, belegt) { // belegt: Rechtecke, in denen schon ein Name steht
   const n = d.s.length;
   const deckung = d.alpha * fokus;
-  sichtbar = [];
   if (!deckung) return;
+  const hier = []; // [Index, x, y], wichtigste zuerst
   const c = Math.cos(kam.r) * kam.k, s = Math.sin(kam.r) * kam.k;
   for (let i = 0; i < n; i++) {
     const dx = d.s[i][2] - kam.x, dy = d.s[i][3] - kam.y, x = W / 2 + c * dx - s * dy, y = H / 2 + s * dx + c * dy;
-    if (x > -20 && x < W + 20 && y > -20 && y < H + 20) sichtbar.push([i, x, y]);
+    if (x > -20 && x < W + 20 && y > -20 && y < H + 20) { hier.push([i, x, y]); sichtbar.push([d.s[i], x, y, i / n]); }
   }
   // Punktgröße richtet sich danach, wie dicht die Bahnhöfe auf dem Schirm liegen.
   const r0 = klemme(d.abstand * kam.k * 0.36, 1.05, 5);
@@ -476,7 +506,7 @@ function zeichneBahnhoefe(d, l) {
   const radius = i => r0 * (i < n * 0.02 ? 1.7 : i < n * 0.1 ? 1.3 : 1) * (d.s[i][4] ? 0.8 : 1);
   const kreise = (farbe, mehr, ab) => {
     ctx.fillStyle = farbe; ctx.beginPath();
-    for (const [i, x, y] of sichtbar) { const r = radius(i); if (r > ab) { ctx.moveTo(x + r + mehr, y); ctx.arc(x, y, r + mehr, 0, 7); } }
+    for (const [i, x, y] of hier) { const r = radius(i); if (r > ab) { ctx.moveTo(x + r + mehr, y); ctx.arc(x, y, r + mehr, 0, 7); } }
     ctx.fill();
   };
   kreise(TINTE, klemme(r0 * 0.35, 0, 1.4), 0);
@@ -484,8 +514,8 @@ function zeichneBahnhoefe(d, l) {
 
   // Namen: wichtigste zuerst, nur wo Platz ist
   ctx.font = schrift(14, 500); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
-  const belegt = [], hof = rgb(l.farbe);
-  for (const [i, x, y] of sichtbar.slice(0, 110)) {
+  const hof = rgb(l.farbe);
+  for (const [i, x, y] of hier.slice(0, 110)) {
     const name = d.s[i][1];
     if (!breiten.has(name)) breiten.set(name, ctx.measureText(name).width);
     const x0 = x + radius(i) + 5, x1 = x0 + breiten.get(name), y0 = y - 9, y1 = y + 9;
@@ -523,12 +553,13 @@ function feder(x, tempo, ziel, staerke, dt) {
   const a = x - ziel, c = tempo + staerke * a, f = Math.exp(-staerke * dt);
   return [ziel + (a + c * dt) * f, (tempo - staerke * c * dt) * f];
 }
+const norden = () => !offen ? 0 : wandert ? nordenBei(kam.x, kam.y) : landVon[offen].dreh;
 function gleite(dt) { // Zoom und Drehung zum Ziel; danach ist zoomZiel wieder leer
-  const z = zoomZiel, nord = landVon[offen]?.dreh ?? 0;
+  const z = zoomZiel, nord = norden();
   let k = kam.k, r;
   if (z) { [k, z.tempo] = feder(Math.log(k), z.tempo, Math.log(z.k), 8.5, dt); k = Math.exp(k); }
   [r, drehTempo] = feder(kam.r, drehTempo, nord, 5, dt);
-  if (Math.abs(r - nord) < 3e-4 && Math.abs(drehTempo) < 3e-3) { r = nord; drehTempo = 0; }
+  if (Math.abs(r - nord) < 3e-4 && Math.abs(drehTempo) < 3e-3) { if (!wandert) r = nord; drehTempo = 0; }
   zoomeAuf(k, ...anker, r);
   if (!z) return;
   let weg = 0;
@@ -560,7 +591,7 @@ function takt(t) {
     if (f.t === 1) { Object.assign(kam, b); flug = null; }
     wach = true;
   }
-  if (!flug && (zoomZiel || kam.r !== (landVon[offen]?.dreh ?? 0))) {
+  if (!flug && (zoomZiel || drehTempo || Math.abs(kam.r - norden()) > 3e-4)) {
     gleite(ruhig.matches ? 1e3 : dt);
     wach = true;
   }
@@ -576,9 +607,15 @@ function takt(t) {
     fokus = ruhig.matches ? zielFokus : klemme(fokus + Math.sign(zielFokus - fokus) * dt / 0.8, 0, 1);
     wach = true;
   }
-  const d = geladen[offen];
-  if (d && d.alpha < 1) { d.alpha = Math.min(1, d.alpha + dt / 0.5); wach = true; }
+  if (offen && !flug && (wach || neuZeichnen)) pruefeMitte();
+  const blende = (v, ziel) => { if (v === ziel) return v; wach = true; return ruhig.matches ? ziel : klemme(v + Math.sign(ziel - v) * dt / 0.5, 0, 1); };
+  einzeln = fokus ? blende(einzeln, wandert ? 0 : 1) : 1;
+  const rand = 0.1 * (sicht.x1 - sicht.x0); // kurz vor dem Bildrand schon laden
   for (const l of laender) {
+    const nah = wandert && kam.k > NACHBARN_AB && l.box[0] < sicht.x1 + rand && l.box[2] > sicht.x0 - rand && l.box[1] < sicht.y1 + rand && l.box[3] > sicht.y0 - rand, d = geladen[l.id];
+    if (nah) lade(l.id);
+    if (offen) { l.hell = blende(l.hell, l.id === offen || nah ? 1 : 0); if (d) d.alpha = blende(d.alpha, l.id === offen || nah ? 1 : 0); }
+    else if (!fokus) { l.hell = 0; if (d) d.alpha = 0; } // auf dem Rückweg nach Europa blendet fokus alles aus
     const ziel = !offen && zeiger.land === l.id ? 1 : 0;
     if (l.hub === ziel && !l.vHub) continue;
     if (ruhig.matches) { l.hub = ziel; wach = true; continue; }
@@ -621,22 +658,21 @@ function landBei(px, py) {
   return laender.findLast(l => ctx.isPointInPath(l.ganz, x, y, 'evenodd'))?.id ?? null;
 }
 function stationBei(px, py, max) { // nächste Station; bei Gedränge gewinnt die bekanntere
-  const d = geladen[offen];
   let best = max, treffer = null;
-  if (d) for (const [i, x, y] of sichtbar) {
-    const a = Math.hypot(x - px, y - py) + 5 * i / d.s.length;
-    if (a < best) { best = a; treffer = d.s[i]; }
+  for (const [s, x, y, rang] of sichtbar) {
+    const a = Math.hypot(x - px, y - py) + 5 * rang;
+    if (a < best) { best = a; treffer = s; }
   }
   return treffer;
 }
-const pinBei = (px, py) => pins.filter(p => !p.weg && p.land === offen && p.px !== null)
+const pinBei = (px, py) => pins.filter(p => !p.weg && geladen[p.land]?.alpha > 0 && p.px !== null)
   .sort((a, b) => b.py - a.py).find(p => { const [x, y] = kopfVon(p); return Math.hypot(x - px, y - py) < 14; });
 
 function schaue(px, py) { // Zeiger neu auswerten
   zeiger.x = px; zeiger.y = py;
   const p = offen && pinBei(px, py);
   zeiger.station = p ? [p.id, p.name, p.x, p.y] : offen ? stationBei(px, py, 18) : null;
-  zeiger.land = zeiger.station ? null : landBei(px, py);
+  zeiger.land = zeiger.station || wandert ? null : landBei(px, py);
   // Ruht der Zeiger auf einem Land, schon einmal laden: Sonst stockt das Bild beim Öffnen.
   clearTimeout(vorab);
   if (!offen) vorab = setTimeout(() => { if (!offen && zeiger.land) lade(zeiger.land); }, 300);
@@ -655,7 +691,7 @@ function klick(px, py, tippen) {
     return;
   }
   const id = landBei(px, py);
-  if (id && id !== offen) location.hash = id;
+  if (id && id !== offen && !wandert) location.hash = id;
   else { gewaehlt = null; zeigeTafel(); wecke(); }
 }
 
@@ -680,6 +716,7 @@ oben.addEventListener('pointermove', e => {
   if (gezogen < 5) return;
   oben.classList.add('zieht');
   zeiger.land = zeiger.station = null;
+  anker = m1;
   schiebe(dx, dy);
   if (s0) { const [min, max] = grenzen(); zoomeAuf(klemme(kam.k * spanne() / s0, min, max), ...m1); pruefeStufe(spanne() > s0, ...m1); }
   const jetzt = performance.now(), dt = Math.max(8, jetzt - zuletztBewegt) / 1000;
@@ -843,7 +880,7 @@ function geheZu(s, land) {
   if (land !== offen) { wunsch = s; location.hash = land; return; }
   gewaehlt = s;
   zeigeTafel();
-  fliege({ x: s[2], y: s[3], k: Math.min(Math.max(kam.k, 0.09), grenzen()[1]), r: landVon[land].dreh });
+  fliege({ x: s[2], y: s[3], k: Math.min(Math.max(kam.k, 0.09), grenzen()[1]), r: nordenBei(s[2], s[3]) });
 }
 $('suche').addEventListener('input', suche);
 $('suche').addEventListener('focus', suche);
@@ -897,17 +934,20 @@ $('ladeDatei').onchange = async e => { // führt zusammen: löscht nichts, über
 
 function zeige() { // Adresse #DE öffnet Deutschland, leer zeigt Europa; so funktioniert auch „Zurück“ im Browser
   const id = landVon[location.hash.slice(1)] ? location.hash.slice(1) : null;
-  if (id !== offen) { offen = id; gewaehlt = null; sichtbar = []; if (id) buehne = id; if (geladen[id]) geladen[id].alpha = ruhig.matches ? 1 : 0; }
+  const war = offen, weiter = nahtlos;
+  nahtlos = false;
+  if (id !== offen) { offen = id; if (!id || !weiter || !war) gewaehlt = null; }
+  if (!id || !weiter) wandert = false;
   if (id) lade(id);
   zeiger.land = zeiger.station = null;
   $('suche').value = '';
   zeigeStand();
   zeigeTafel();
-  const s = wunsch, weiter = nahtlos;
-  wunsch = null; nahtlos = false;
+  const s = wunsch;
+  wunsch = null;
   if (s && id) geheZu(s, id);
   else if (!weiter) fliege(ansicht(id));
-  else { if (id && zoomZiel) zoomZiel.k = Math.max(zoomZiel.k, ansicht(id).k * 0.6); wecke(); }
+  else { if (id && !war && zoomZiel) zoomZiel.k = Math.max(zoomZiel.k, ansicht(id).k * 0.6); wecke(); }
 }
 function messe() {
   W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2);
