@@ -63,8 +63,10 @@ h1 { font-size: 34px; line-height: 1; font-weight: 600; }
 #sicherText { grid-column: 1 / -1; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
 #sicherText:empty { display: none; }
 
-#zoom { position: fixed; right: 16px; bottom: 44px; display: grid; gap: 6px; }
+#zoom { position: fixed; right: 16px; bottom: max(44px, calc(var(--fuss, 0px) + 10px)); display: grid; gap: 6px; }
 #zoom button { width: 46px; height: 46px; display: grid; place-items: center; background: var(--weiss); color: var(--tinte); border: 0; border-radius: 5px; box-shadow: 0 3px 0 #17324f59; cursor: pointer; }
+#ansicht { font-weight: 600; font-size: 17px; }
+#zoom #satellit { padding: 0; font-weight: 600; font-size: 12px; }
 #zoom button:active { transform: translateY(2px); box-shadow: 0 1px 0 #17324f59; }
 
 #hinweis { position: fixed; left: 0; top: 0; padding: 5px 11px; font-size: 16px; pointer-events: none; white-space: nowrap; border-width: 3px; }
@@ -86,10 +88,45 @@ h1 { font-size: 34px; line-height: 1; font-weight: 600; }
 #sterne label:has(:focus-visible) { outline: 3px solid #ffd23e; border-radius: 4px; }
 #tafelPin { grid-column: 1 / -1; min-height: 44px; padding: 0 16px; font-size: 16px; white-space: nowrap; border: 0; border-radius: 4px; background: var(--weiss); color: var(--tinte); cursor: pointer; }
 #tafelPin.setzen { background: var(--pin); color: var(--weiss); }
+#einsteigen { grid-column: 1 / -1; min-height: 44px; padding: 0 16px; font-size: 16px; color: var(--weiss); background: none; border: 2px solid var(--weiss); border-radius: 4px; cursor: pointer; }
+#einsteigen:hover { background: #2453b5; }
 #tafelZu { grid-area: 1 / 2; align-self: start; width: 44px; height: 44px; display: grid; place-items: center; background: none; color: inherit; border: 0; border-radius: 4px; cursor: pointer; }
+
+#meldung { position: fixed; left: 50%; top: 45%; transform: translate(-50%, -50%); font-size: 20px; max-width: calc(100vw - 40px); text-align: center; }
+
+/* Zugfahrt: Zielanzeige wie im Zug */
+#fahrt { position: fixed; left: 50%; bottom: max(40px, calc(var(--fuss, 0px) + 12px)); transform: translateX(-50%); width: min(720px, calc(100vw - 170px)); display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 3px 20px; padding: 10px 16px 12px; }
+#fahrtZiel { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+#fahrtVon { font-size: 16px; }
+#fahrtVon:not(:empty)::after { content: " nach"; }
+#fahrt h2 { font-size: 24px; line-height: 1.15; font-weight: 600; overflow-wrap: anywhere; }
+#fahrtTempo { font-size: 24px; line-height: 1.15; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#fahrtHalt { font-size: 17px; }
+#fahrtRest { font-size: 17px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#fahrtStrecke { grid-column: 1 / -1; height: 6px; background: #ffffff45; border-radius: 3px; overflow: hidden; }
+#fahrtBalken { height: 100%; background: #ffd23e; transform-origin: left; transform: scaleX(0); }
+#fahrtRegler, #fahrtEnde { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 5px; }
+#fahrtEnde, #fahrt.da #fahrtRegler { display: none; }
+#fahrt.da #fahrtEnde { display: flex; }
+#fahrtRegler label { display: flex; align-items: center; gap: 9px; font-size: 16px; }
+#tempo { width: 150px; height: 44px; accent-color: #ffd23e; cursor: pointer; }
+#raffer { display: flex; }
+#fahrt button { min-height: 44px; padding: 0 14px; font-size: 16px; white-space: nowrap; color: var(--weiss); background: none; border: 2px solid var(--weiss); border-radius: 4px; cursor: pointer; }
+#fahrt button:hover { background: #2453b5; }
+#raffer button { border-radius: 0; margin-left: -2px; }
+#raffer button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+#raffer button:last-child { border-radius: 0 4px 4px 0; }
+#raffer button[aria-pressed="true"] { background: var(--weiss); color: var(--schild); }
+#fahrt .setzen { background: var(--pin); border-color: var(--pin); }
+#aussteigen { margin-top: 5px; }
+/* unterwegs gehört das Bild der Landschaft */
+.faehrt #rechts, .faehrt #tafel, .faehrt #ansicht, .faehrt #satellit { display: none; }
 
 footer { position: fixed; right: 0; bottom: 0; padding: 5px 16px; font-size: 13px; color: var(--tinte); background: #ffffffc0; border-top-left-radius: 5px; }
 footer a { color: inherit; }
+footer small { font-size: inherit; }
+.luftbild footer span { display: none; } /* die Quellen der Höhen stehen auch hinter dem Link */
+.luftbild #tafel { bottom: calc(var(--fuss, 0px) + 16px); }
 noscript { position: fixed; inset: 40% 0 auto; text-align: center; font-size: 20px; }
 
 @media (max-width: 760px) {
@@ -102,6 +139,15 @@ noscript { position: fixed; inset: 40% 0 auto; text-align: center; font-size: 20
   #rechts { top: calc(var(--kopf, 88px) + 19px); left: 10px; right: 10px; width: auto; }
   #besuchte { max-height: 34vh; }
   #zoom { right: 10px; }
-  #tafel { left: 10px; right: 66px; bottom: 44px; width: auto; max-width: none; }
+  #tafel { left: 10px; right: 66px; bottom: max(44px, calc(var(--fuss, 0px) + 10px)); width: auto; max-width: none; }
+  #fahrt { left: 10px; right: 10px; bottom: max(46px, calc(var(--fuss, 0px) + 10px)); width: auto; transform: none; padding: 11px 13px; gap: 4px 12px; }
+  #fahrt h2, #fahrtTempo { font-size: 21px; }
+  #fahrtHalt, #fahrtRest { font-size: 15px; }
+  #fahrtRegler, #fahrtEnde { grid-column: 1 / -1; justify-content: space-between; gap: 8px; }
+  #fahrt button { padding: 0 11px; }
+  #tempo { width: 118px; }
+  #aussteigen { grid-column: 1 / -1; }
+  #treffer { max-height: max(170px, calc(100vh - var(--kopf, 88px) - 304px - max(44px, var(--fuss, 0px) + 10px))); } /* endet über der Tafel */
+  .faehrt #zoom, footer span { display: none; }
   footer { left: 0; padding: 5px 10px; font-size: 12px; border-radius: 0; }
 }

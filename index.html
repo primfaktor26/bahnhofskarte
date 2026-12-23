@@ -13,6 +13,7 @@
 </head>
 <body>
 <canvas id="karte"></canvas>
+<canvas id="raum" hidden></canvas>
 <canvas id="pins" role="img" aria-label="Karte von Europa mit Bahnhöfen. Länder und Bahnhöfe lassen sich auch über das Suchfeld auswählen."></canvas>
 
 <header>
@@ -42,11 +43,32 @@
 </div>
 
 <div id="zoom">
+  <button id="satellit" type="button" aria-label="Zum Satellitenbild wechseln">Satellit</button>
+  <button id="ansicht" type="button" aria-label="Zur 3D-Ansicht wechseln">3D</button>
   <button id="rein" type="button" aria-label="Vergrößern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
   <button id="raus" type="button" aria-label="Verkleinern"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
 </div>
 
 <div id="hinweis" class="schild" hidden></div>
+<div id="meldung" class="schild" role="status" hidden></div>
+
+<section id="fahrt" class="schild" aria-label="Zugfahrt" hidden>
+  <div id="fahrtZiel"><small id="fahrtVon"></small><h2 id="fahrtNach"></h2></div>
+  <p id="fahrtTempo"></p>
+  <p id="fahrtHalt" aria-live="polite"></p>
+  <p id="fahrtRest"></p>
+  <div id="fahrtStrecke" aria-hidden="true"><div id="fahrtBalken"></div></div>
+  <div id="fahrtRegler">
+    <label>Tempo <input id="tempo" type="range" min="0" max="300" step="10"></label>
+    <div id="raffer" role="group" aria-label="Zeitraffer"><button type="button" value="1">1×</button><button type="button" value="4">4×</button><button type="button" value="15">15×</button></div>
+    <button id="fuehrerstand" type="button">Führerstand</button>
+  </div>
+  <div id="fahrtEnde">
+    <button id="fahrtPin" class="setzen" type="button">Pin setzen</button>
+    <button id="weiterfahren" type="button">Weiterfahren</button>
+  </div>
+  <button id="aussteigen" type="button">Aussteigen</button>
+</section>
 
 <section id="tafel" class="schild" aria-live="polite" hidden>
   <div><h2 id="tafelName"></h2><p id="tafelText"></p></div>
@@ -55,13 +77,15 @@
     <fieldset id="sterne" aria-label="Bewertung"></fieldset>
   </div>
   <button id="tafelPin" type="button"></button>
+  <button id="einsteigen" type="button"></button>
   <button id="tafelZu" type="button" aria-label="Schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 </section>
 
-<footer>Daten: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a> (ODbL), © EuroGeographics, Natural Earth</footer>
+<footer>Daten: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a> (ODbL), © EuroGeographics, Natural Earth. Höhen: <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles</a><span> (Copernicus, SRTM, GMTED2010, ETOPO1)</span><small id="bildquelle" hidden>. EOxCloudless <a href="https://cloudless.eox.at" target="_blank" rel="noopener">https://cloudless.eox.at</a> by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025)</small></footer>
 <noscript>Für die Karte muss JavaScript eingeschaltet sein.</noscript>
 
 <script src="data/europa.js"></script>
+<script src="data/ziele.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

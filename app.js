@@ -1,6 +1,6 @@
 'use strict';
 // Koordinaten: Karteneinheit = 10 m, y nach unten (siehe tools/daten-bauen.mjs).
-// Kamera: Kartenpunkt (x, y) in Bildschirmmitte, k = Pixel je Einheit, r = Drehung.
+// Kamera: Kartenpunkt (x, y) in Bildschirmmitte, k = Pixel je Einheit, r = Drehung. In der 3D-Ansicht kommt die Neigung kipp dazu.
 
 const $ = id => document.getElementById(id);
 const [grund, oben] = [$('karte'), $('pins')];
@@ -10,6 +10,7 @@ const klemme = (v, a, b) => Math.max(a, Math.min(b, v));
 const zahl = n => n.toLocaleString('de-DE');
 
 const MEER = '#a9dcf5', KUESTE = '#d6f3fd', TINTE = '#17324f', UMLAND = [226, 225, 215], GEDIMMT = [238, 240, 236], SCHATTEN = [104, 128, 150];
+const GRENZE = 'rgba(255,255,255,.7)', SCHIENE = 'rgba(255,226,150,.75)'; // auf dem Satellitenbild
 // Farben einer klassischen politischen Europakarte
 const FARBEN = [
   [[250, 228, 130], 'RU DE ES IE SI RS XK MC LI VA'],
@@ -57,16 +58,20 @@ function pfad(g, b = blick) {
       if (i < n && weit < (X > b.x0 && X < b.x1 && Y > b.y0 && Y < b.y1 ? fein : grob)) continue;
       path.lineTo(x = X, y = Y);
     }
-    if (g.zu) path.closePath();
+    if (g.zu) path.lineTo(p[0], p[1]); // nicht closePath: Das misst jedes Mal die ganze bisherige Form aus, bei Tausenden Inseln stockt das Bild
   }
   g.pfad = path; g.fuer = b;
   bauzeit += performance.now() - start;
   return path;
 }
-function pruefeBlick() {
-  const ecken = [[0, 0], [W, 0], [0, H], [W, H]].map(e => aufKarte(...e)), xs = ecken.map(e => e[0]), ys = ecken.map(e => e[1]);
+function messeSicht() { // in 3D nicht bis zum Horizont, sonst gehörte halb Europa mit allen Bahnhöfen dazu
+  const ecken = [[0, 0], [W, 0], [0, H], [W, H]].map(e => aufKarte(...e, 1.6)), xs = ecken.map(e => e[0]), ys = ecken.map(e => e[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
   sicht = { x0, y0, x1, y1 };
+}
+function pruefeBlick() {
+  messeSicht();
+  const { x0, y0, x1, y1 } = sicht;
   bauzeit = 0;
   if (x0 >= blick.x0 && x1 <= blick.x1 && y0 >= blick.y0 && y1 <= blick.y1 && kam.k < blick.k * 1.5 && kam.k > blick.k / 1.7) return;
   const rx = (x1 - x0) * 0.4, ry = (y1 - y0) * 0.4;
@@ -74,6 +79,7 @@ function pruefeBlick() {
 }
 
 const laender = EUROPA.laender.map(l => ({ ...l, geo: geometrie(l.form, true), ganz: pfad(geometrie(l.form, true), ALLES), farbe: FARBEN.find(f => f[1].includes(l.id))[0], hub: 0, vHub: 0, hell: 0 }));
+for (const l of laender) l.umfang = l.geo.linien.reduce((u, f) => [Math.min(u[0], f.x0), Math.min(u[1], f.y0), Math.max(u[2], f.x1), Math.max(u[3], f.y1)], [1e9, 1e9, -1e9, -1e9]);
 const landVon = Object.fromEntries(laender.map(l => [l.id, l]));
 const umland = geometrie(EUROPA.umland, true), seen = geometrie(EUROPA.seen, true);
 // Meer, das zur Küste hin heller wird: einmal grob vorgezeichnet (1 Bildpunkt = 8 km) und dann nur noch vergrößert
@@ -101,13 +107,16 @@ function landGeladen(id, d) { // wird von data/<Land>.js aufgerufen
   if (offen) wecke();
 }
 const bestellt = new Set();
+const ladeSkript = src => new Promise((gut, schlecht) => {
+  const s = document.createElement('script');
+  s.src = src; s.onload = gut;
+  s.onerror = () => { s.remove(); schlecht(new Error(src + ' fehlt')); };
+  document.head.append(s);
+});
 function lade(id) {
   if (geladen[id] || bestellt.has(id)) return;
   bestellt.add(id);
-  const s = document.createElement('script');
-  s.src = `data/${id}.js`;
-  s.onerror = () => { s.remove(); setTimeout(() => bestellt.delete(id), 3000); if (offen === id) $('stand').textContent = 'Die Bahnhöfe konnten nicht geladen werden. Der Ordner „data“ muss neben index.html liegen.'; };
-  document.head.append(s);
+  ladeSkript(`data/${id}.js`).catch(() => { setTimeout(() => bestellt.delete(id), 3000); if (offen === id) $('stand').textContent = 'Die Bahnhöfe konnten nicht geladen werden. Der Ordner „data“ muss neben index.html liegen.'; });
 }
 
 /* ---------- Kamera ---------- */
@@ -120,14 +129,33 @@ let fokus = 0;    // 0 = Europa, 1 = Land geöffnet
 const kam = { x: 0, y: 0, k: 0.002, r: 0 };
 let flug = null, zoomZiel = null, schwung = null;
 let anker = [0, 0], drehTempo = 0; // Bildschirmpunkt, um den gezoomt und gedreht wird
+let mitteZaehlt = false; // geschoben oder hineingezoomt: Das Land in der Bildmitte wird geöffnet; beim Herauszoomen bleibt das offene, sonst spränge die Karte
 let nahtlos = false; // Land per Mausrad oder Finger gewechselt: Die Kamera läuft weiter, statt neu loszufliegen
 
-const aufSchirm = (x, y) => {
-  const c = Math.cos(kam.r), s = Math.sin(kam.r), dx = x - kam.x, dy = y - kam.y;
-  return [W / 2 + kam.k * (c * dx - s * dy), H / 2 + kam.k * (s * dx + c * dy)];
+// 3D: Die Kamera schwebt im Abstand brennweite/k vor der Bildmitte und ist um kipp geneigt. Bei kipp = 0 kommt genau das 2D-Bild heraus.
+let raum = null;     // Landschaft aus raum.js, solange die 3D-Ansicht zu sehen ist
+let satellit = null; // Satellitenbild aus satellit.js, solange es eingeschaltet ist
+let fahrt = null;    // laufende Zugfahrt aus fahrt.js
+let kipp = 0, boden = 0; // Neigung der Kamera, Geländehöhe in der Bildmitte
+let neigung = 0.9, gier = 0; // Neigung und Drehung, die man selbst eingestellt hat
+const brennweite = () => 1.2 * H;
+
+const aufSchirm = (x, y, z) => { // in 3D zusätzlich: wie viel größer als in der Bildmitte
+  const c = Math.cos(kam.r), s = Math.sin(kam.r), dx = x - kam.x, dy = y - kam.y, u = c * dx - s * dy, v = s * dx + c * dy;
+  if (!raum) return [W / 2 + kam.k * u, H / 2 + kam.k * v];
+  const F = brennweite(), S = Math.sin(kipp), C = Math.cos(kipp), h = (z ?? raum.hoehe(x, y)) - boden, tiefe = F / kam.k - v * S - h * C;
+  if (tiefe < 0.03 * F / kam.k) return [-1e5, -1e5, 0]; // hinter der Kamera
+  const f = F / tiefe;
+  return [W / 2 + f * u, H / 2 + f * (v * C - h * S), f / kam.k];
 };
-const aufKarte = (px, py) => {
-  const c = Math.cos(kam.r), s = Math.sin(kam.r), dx = (px - W / 2) / kam.k, dy = (py - H / 2) / kam.k;
+const aufKarte = (px, py, weit = 5) => { // in 3D auf der Ebene durch die Bildmitte, am Horizont begrenzt
+  const c = Math.cos(kam.r), s = Math.sin(kam.r);
+  let dx = (px - W / 2) / kam.k, dy = (py - H / 2) / kam.k;
+  if (raum) {
+    const b = (py - H / 2) / brennweite(), n = Math.cos(kipp) + b * Math.sin(kipp), D = brennweite() / kam.k;
+    dy = n > 0 ? Math.max(b * D / n, -weit * D) : -weit * D;
+    dx *= 1 - dy / D * Math.sin(kipp);
+  }
   return [kam.x + c * dx + s * dy, kam.y - s * dx + c * dy];
 };
 const matrix = () => {
@@ -151,24 +179,30 @@ function ansicht(id) { // Kamera, bei der Europa bzw. das ganze Land ins Bild pa
   const X = (x0 + x1) / 2, Y = (y0 + y1) / 2 - (randO - randU) / 2 / k;
   return { x: c * X + s * Y, y: -s * X + c * Y, k, r };
 }
-const grenzen = () => { const k = ansicht(null).k; return [k * 0.85, Math.max(kam.k, offen ? Math.max(0.4, ansicht(offen).k * 2) : k * 7)]; };
+const grenzen = () => { const k = ansicht(null).k; return [k * 0.85, Math.max(kam.k, offen ? Math.max(raum ? 2 : 0.4, ansicht(offen).k * 2) : k * 7)]; };
 
 function fliege(ziel, dauer = 1.15) {
-  zoomZiel = schwung = null;
+  zoomZiel = schwung = null; mitteZaehlt = false;
   flug = { von: { ...kam }, ziel: { ...kam, ...ziel }, t: 0, dauer: ruhig.matches ? 0.001 : dauer };
   wecke();
 }
-function schiebe(dx, dy) { // Karte um Bildschirmpixel verschieben, die Mitte bleibt in Europa
-  const c = Math.cos(kam.r), s = Math.sin(kam.r), b = offen ? GANZ : EUROPABOX;
+function ruecke(dx, dy) { // Bildmitte verschieben, sie bleibt in Europa
+  const b = offen ? GANZ : EUROPABOX;
   // Steht die Mitte schon außerhalb, darf sie nur nicht weiter hinaus.
-  kam.x = klemme(kam.x - (c * dx + s * dy) / kam.k, Math.min(b[0], kam.x), Math.max(b[2], kam.x));
-  kam.y = klemme(kam.y - (-s * dx + c * dy) / kam.k, Math.min(b[1], kam.y), Math.max(b[3], kam.y));
+  kam.x = klemme(kam.x + dx, Math.min(b[0], kam.x), Math.max(b[2], kam.x));
+  kam.y = klemme(kam.y + dy, Math.min(b[1], kam.y), Math.max(b[3], kam.y));
+}
+function schiebe(dx, dy, px = W / 2, py = H / 2) { // der Kartenpunkt, der bei (px - dx, py - dy) lag, kommt nach (px, py)
+  mitteZaehlt = true;
+  const [x, y] = aufKarte(px - dx, py - dy), [nx, ny] = aufKarte(px, py);
+  ruecke(x - nx, y - ny);
 }
 function zoomeAuf(k, px, py, r = kam.r) { // der Kartenpunkt unter (px, py) bleibt stehen
-  const [x, y] = aufKarte(px, py);
+  const weit = 0.7; // in 3D nahe am Horizont ein näherer Punkt, sonst rutscht beim Zoomen halb Europa durchs Bild
+  const [x, y] = aufKarte(px, py, weit);
   kam.k = k; kam.r = r; anker = [px, py];
-  const [nx, ny] = aufSchirm(x, y);
-  schiebe(px - nx, py - ny);
+  const [nx, ny] = aufKarte(px, py, weit);
+  ruecke(x - nx, y - ny);
 }
 // Weit genug hineingezoomt öffnet das Land unter dem Zeiger, weit genug heraus führt zurück nach Europa: beides bei 60 %
 // der Größe, in der das Land ins Bild passt. Dazu Grenzen, damit Russland nicht sofort und Luxemburg nicht nie aufgeht.
@@ -184,23 +218,30 @@ function pruefeStufe(hinein, px, py) {
 const NACHBARN_AB = 0.014; // Pixel je Einheit; weiter draußen wären es zu viele Bahnhöfe auf einmal
 function pruefeMitte() {
   if (kam.k > ansicht(offen).k * 1.4) wandert = true;
+  if (!mitteZaehlt && !fahrt) return;
   const b = landVon[offen].box;
   if (!wandert && kam.x > b[0] && kam.x < b[2] && kam.y > b[1] && kam.y < b[3]) return;
   const id = landBei(W / 2, H / 2);
   if (id && id !== offen) { nahtlos = wandert = true; location.replace('#' + id); } // replace: „Zurück“ im Browser führt nicht durch jedes gestreifte Land
 }
-function nordenBei(x, y) { // Drehung, bei der an diesem Ort Norden oben ist: Projektion aus tools/daten-bauen.mjs umkehren und ein Stück nach Norden gehen
-  const S = Math.sin(52 * Math.PI / 180), C = Math.cos(52 * Math.PI / 180), r = Math.hypot(x, y) || 1, c = 2 * Math.asin(r / 2 / 637100), s = Math.sin(c);
-  const breite = Math.asin(Math.cos(c) * S - y * s * C / r), laenge = Math.atan2(x * s, r * C * Math.cos(c) + y * S * s);
+const S52 = Math.sin(52 * Math.PI / 180), C52 = Math.cos(52 * Math.PI / 180);
+function aufErde(x, y) { // Projektion aus tools/daten-bauen.mjs umgekehrt: [Breite, Länge] im Bogenmaß
+  const r = Math.hypot(x, y) || 1, c = 2 * Math.asin(Math.min(1, r / 2 / 637100)), s = Math.sin(c), l = Math.atan2(x * s, r * C52 * Math.cos(c) + y * S52 * s) + Math.PI / 18;
+  return [Math.asin(Math.cos(c) * S52 - y * s * C52 / r), l > Math.PI ? l - 2 * Math.PI : l];
+}
+function nordenBei(x, y) { // Drehung, bei der an diesem Ort Norden oben ist: ein Stück nach Norden gehen
+  const [breite, l] = aufErde(x, y), laenge = l - Math.PI / 18, S = S52, C = C52;
   const punkt = b => { const k = 1 / Math.sqrt(1 + S * Math.sin(b) + C * Math.cos(b) * Math.cos(laenge)); return [k * Math.cos(b) * Math.sin(laenge), k * (C * Math.sin(b) - S * Math.cos(b) * Math.cos(laenge))]; };
   const [x0, y0] = punkt(breite), [x1, y1] = punkt(breite + 1e-4);
   return -Math.atan2(x1 - x0, y1 - y0);
 }
 function zoome(faktor, px = W / 2, py = H / 2) {
+  if (fahrt) { fahrt.naeher(faktor); return; }
   if (flug) return;
   const [min, max] = grenzen(), hinein = faktor > 1, alt = zoomZiel;
   zoomZiel = { k: klemme((alt?.hinein === hinein ? alt.k : kam.k) * faktor, min, max), hinein, tempo: alt?.tempo ?? 0 };
   anker = [px, py];
+  mitteZaehlt = hinein;
   schwung = null;
   wecke();
 }
@@ -214,7 +255,7 @@ const entfernt = new Map(); // Datum und Sterne entfernter Pins, falls das Entfe
 function neuerPin(id, [land, name, x, y, datum = '', sterne = 0], flugzeit) { // ältere Pins haben weder Datum noch Sterne
   // Jeder Pin schwingt etwas anders, sonst wackeln alle im Gleichschritt.
   const eigen = 0.85 + (Number(id.slice(1)) % 97) / 97 * 0.35;
-  return { id, land, name, x, y, datum, sterne, eigen, a: 0, va: 0, l: 0, vl: 0, t: flugzeit, weg: false, px: null, py: null };
+  return { id, land, name, x, y, datum, sterne, eigen, a: 0, va: 0, l: 0, vl: 0, t: flugzeit, weg: false, px: null, py: null, f: 1 };
 }
 function lesePins() {
   let text = null;
@@ -262,13 +303,14 @@ function nachAenderung() {
 function stupse(p, kraft) { if (!ruhig.matches) p.va += kraft; }
 
 const FLUGZEIT = 0.75, PINHOEHE = 40;
-const pinGroesse = () => 0.55 + 0.45 * fokus;
+const pinGroesse = p => (0.55 + 0.45 * fokus) * klemme(p.f, 0.3, 2.2);
 const hubFaktor = l => { // kleine Länder wachsen stärker, damit man sie überhaupt sieht
   const px = Math.max(l.box[2] - l.box[0], l.box[3] - l.box[1]) * kam.k;
   return 1 + l.hub * klemme(56 / px - 1, 0.13, 30);
 };
 function pinFuss(p) {
   const l = landVon[p.land];
+  if (raum) return aufSchirm(p.x, p.y, raum.hoehe(p.x, p.y) + (l ? raum.hebung(l) : 0));
   if (!l || l.hub < 0.001) return aufSchirm(p.x, p.y);
   const f = hubFaktor(l);
   return aufSchirm(l.mitte[0] + (p.x - l.mitte[0]) * f, l.mitte[1] + (p.y - l.mitte[1]) * f);
@@ -278,9 +320,9 @@ const wellen = [];
 function bewegePins(dt) { // Feder je Pin; angetrieben davon, wie schnell sich die Karte unter ihm bewegt
   let wach = false;
   for (const p of pins) {
-    const [x, y] = pinFuss(p);
+    const [x, y, f = 1] = pinFuss(p);
     const vx = p.px === null || flug ? 0 : (x - p.px) / dt, vy = p.px === null || flug ? 0 : (y - p.py) / dt;
-    p.px = x; p.py = y;
+    p.px = x; p.py = y; p.f = f;
     if (p.weg || p.t < 1) {
       p.t += (p.weg ? -1.7 : 1) * dt / FLUGZEIT;
       wach = true;
@@ -355,10 +397,10 @@ function zeichneHeiligenschein(x, y, r, a, eigen) { // schwebender Ring, umlaufe
   pctx.restore();
 }
 
-const kopfVon = p => { const h = PINHOEHE * pinGroesse() * (1 + p.l); return [p.px + Math.sin(p.a) * h, p.py - Math.cos(p.a) * h]; };
+const kopfVon = p => { const h = PINHOEHE * pinGroesse(p) * (1 + p.l); return [p.px + Math.sin(p.a) * h, p.py - Math.cos(p.a) * h]; };
 
 function zeichnePin(p) {
-  let x = p.px, y = p.py, g = pinGroesse(), a = p.a, deckung = 1;
+  let x = p.px, y = p.py, g = pinGroesse(p), a = p.a, deckung = 1;
   if (p.t < 1) { // Anflug von rechts oben, die Spitze voran; beim Entfernen rückwärts
     const rest = 1 - Math.max(0, p.t) ** 1.7, dx = Math.min(W * 0.45, 520) * rest, dy = -Math.max(280, p.py + 60) * rest ** 0.85;
     x += dx; y += dy; g *= 1 + 0.9 * rest; a = 0.62;
@@ -413,12 +455,14 @@ function zeichneLand(l, form, farbe, versatz) {
   return kam.k * f;
 }
 
+const naheLaender = () => fokus > 0 ? laender.filter(l => geladen[l.id]?.alpha > 0) : []; // Länder, deren Bahnhöfe gerade zu sehen sind
 function zeichneKarte() {
+  if (raum) { messeSicht(); raum.zeichne(); return; }
   pruefeBlick();
+  if (satellit) { zeichneLuftbild(); return; }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = MEER; ctx.fillRect(0, 0, grund.width, grund.height);
-  // Länder, deren Bahnhöfe gerade zu sehen sind; das offene zuletzt, damit sein Schatten auf die Nachbarn fällt
-  const nah = fokus > 0 ? laender.filter(l => geladen[l.id]?.alpha > 0).sort((a, b) => (a.id === offen) - (b.id === offen)) : [];
+  const nah = naheLaender().sort((a, b) => (a.id === offen) - (b.id === offen)); // das offene zuletzt, damit sein Schatten auf die Nachbarn fällt
   const m = matrix(), farbe = l => rgb(l.farbe, GEDIMMT, 0.6 * fokus * (1 - l.hell));
   ctx.setTransform(...m);
   ctx.drawImage(meerbild, ...MEERBOX);
@@ -442,31 +486,60 @@ function zeichneKarte() {
   if (einzeln < 1) for (const l of nah) grenze(l, geladen[l.id].form, 0.3 + 0.7 * einzeln);
   ctx.fillStyle = KUESTE; ctx.fill(pfad(seen), 'evenodd');
 
-  sichtbar = [];
-  const belegt = [];
-  for (const l of laender) if (nah.includes(l)) zeichneBahnhoefe(geladen[l.id], l, belegt);
+  zeichneNamen(ctx);
   if (fokus < 1) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.globalAlpha = 1 - fokus;
-    for (const l of laender) if (l.hub < 0.01) zeichneLandname(l);
-    ctx.globalAlpha = 1;
     // Angehobenes Land ganz oben, samt seinen Seen
     for (const l of laender) if (l.hub >= 0.01) {
       const k = zeichneLand(l, l.ganz, rgb(l.farbe, [255, 255, 255], 0.35 * klemme(l.hub, 0, 1)), 9 * l.hub);
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * klemme(l.hub, 0, 1) / k; ctx.stroke(l.ganz);
       ctx.save(); ctx.clip(l.ganz, 'evenodd'); ctx.fillStyle = KUESTE; ctx.fill(pfad(seen), 'evenodd'); ctx.restore();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      zeichneLandname(l);
+      zeichneLandname(l, ctx);
     }
   }
 }
+function zeichneLuftbild() { // Satellitenbild statt gemalter Länder
+  satellit.male(ctx, matrix(), grund.width, grund.height);
+  const nah = naheLaender(), form = l => pfad(nah.includes(l) ? geladen[l.id].form : l.geo);
+  ctx.setTransform(...matrix());
+  if (fokus * einzeln) { // rund um das offene Land wird es dunkler
+    const drumherum = new Path2D();
+    drumherum.rect(blick.x0, blick.y0, blick.x1 - blick.x0, blick.y1 - blick.y0);
+    for (const l of laender) if (l.id === offen || !offen && l.hell) drumherum.addPath(form(l));
+    ctx.fillStyle = `rgba(8,20,36,${0.5 * fokus * einzeln})`; ctx.fill(drumherum, 'evenodd');
+  }
+  ctx.lineJoin = 'round'; ctx.lineWidth = 1.2 / kam.k; ctx.strokeStyle = GRENZE;
+  for (const l of laender) ctx.stroke(form(l));
+  zeichneNamen(ctx);
+  if (fokus < 1) for (const l of laender) if (l.hub >= 0.01) {
+    const k = zeichneLand(l, l.ganz, '#0b1c30', 9 * l.hub), t = ctx.getTransform(), f = hubFaktor(l), [x, y] = aufSchirm(...l.mitte);
+    ctx.save(); ctx.clip(l.ganz, 'evenodd');
+    ctx.setTransform(f, 0, 0, f, (1 - f) * x * dpr, (1 - f) * y * dpr); ctx.drawImage(satellit.bild, 0, 0);
+    ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = `rgba(255,255,255,${0.7 * klemme(l.hub, 0, 1)})`; ctx.fillRect(0, 0, grund.width, grund.height);
+    ctx.restore();
+    ctx.setTransform(t); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * klemme(l.hub, 0, 1) / k; ctx.stroke(l.ganz);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    zeichneLandname(l, ctx);
+  }
+}
+function zeichneNamen(c) { // Bahnhöfe und Landesnamen, in 3D auf der oberen Ebene
+  sichtbar = [];
+  const belegt = [];
+  for (const l of naheLaender()) zeichneBahnhoefe(geladen[l.id], l, belegt, c);
+  if (fokus === 1) return;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.globalAlpha = 1 - fokus;
+  for (const l of laender) if (raum || l.hub < 0.01) zeichneLandname(l, c);
+  c.globalAlpha = 1;
+}
 
 function text(c, t, x, y, hof) {
+  if (satellit) { hof = '#0b1c30'; c.fillStyle = '#fff'; }
   c.strokeStyle = hof; c.lineWidth = 3.5; c.lineJoin = 'round';
   c.strokeText(t, x, y); c.fillText(t, x, y);
 }
-function zeichneLandname(l) {
-  const [x, y] = aufSchirm(...l.mitte), b = (l.box[2] - l.box[0]) * kam.k, h = (l.box[3] - l.box[1]) * kam.k;
+function zeichneLandname(l, ctx) {
+  const [x, y, f = 1] = aufSchirm(...l.mitte, raum && raum.hoehe(...l.mitte) + raum.hebung(l)), b = (l.box[2] - l.box[0]) * kam.k * f, h = (l.box[3] - l.box[1]) * kam.k * f;
   if (b < 5 && l.hub < 0.01) { // Zwergstaaten als Punkt, damit man sie findet
     ctx.fillStyle = rgb(l.farbe); ctx.strokeStyle = TINTE; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); ctx.stroke();
@@ -485,41 +558,52 @@ function zeichneLandname(l) {
 
 let sichtbar = []; // [Station, x, y, Rang im Land von 0 bis 1] aller Stationen im Bild
 const breiten = new Map();
-function zeichneBahnhoefe(d, l, belegt) { // belegt: Rechtecke, in denen schon ein Name steht
+// Punktgröße richtet sich danach, wie dicht die Bahnhöfe auf dem Schirm liegen; wichtige sind größer, stillgelegte und kleine Halte kleiner.
+const grundgroesse = d => klemme(d.abstand * kam.k * 0.36, 1.05, 5);
+const punktgroesse = (d, i) => (i < d.s.length * 0.02 ? 1.7 : i < d.s.length * 0.1 ? 1.3 : 1) * (d.s[i][4] ? 0.8 : 1);
+function zeichneBahnhoefe(d, l, belegt, ctx) { // belegt: Rechtecke, in denen schon ein Name steht
   const n = d.s.length;
   const deckung = d.alpha * fokus;
   if (!deckung) return;
-  const hier = []; // [Index, x, y], wichtigste zuerst
-  const c = Math.cos(kam.r) * kam.k, s = Math.sin(kam.r) * kam.k;
+  const hier = []; // [Index, x, y, Vergrößerung], wichtigste zuerst
+  const c = Math.cos(kam.r) * kam.k, s = Math.sin(kam.r) * kam.k, hub = raum?.hebung(l), eilig = raum && (zoomZiel || flug || schwung || gezogen >= 5 && finger.size);
   for (let i = 0; i < n; i++) {
-    const dx = d.s[i][2] - kam.x, dy = d.s[i][3] - kam.y, x = W / 2 + c * dx - s * dy, y = H / 2 + s * dx + c * dy;
-    if (x > -20 && x < W + 20 && y > -20 && y < H + 20) { hier.push([i, x, y]); sichtbar.push([d.s[i], x, y, i / n]); }
+    if (eilig && hier.length === 110) break; // so viele kommen für Namen infrage; anklicken lässt sich ohnehin erst, wenn die Karte steht
+    const X = d.s[i][2], Y = d.s[i][3], dx = X - kam.x, dy = Y - kam.y;
+    let x = W / 2 + c * dx - s * dy, y = H / 2 + s * dx + c * dy, f = 1;
+    if (raum) { if (X < sicht.x0 || X > sicht.x1 || Y < sicht.y0 || Y > sicht.y1) continue; [x, y, f] = aufSchirm(X, Y, raum.hoehe(X, Y) + hub); }
+    if (x > -20 && x < W + 20 && y > -20 && y < H + 20) { hier.push([i, x, y, f]); sichtbar.push([d.s[i], x, y, i / n]); }
   }
-  // Punktgröße richtet sich danach, wie dicht die Bahnhöfe auf dem Schirm liegen.
-  const r0 = klemme(d.abstand * kam.k * 0.36, 1.05, 5);
+  const r0 = grundgroesse(d);
 
   ctx.globalAlpha = deckung;
-  ctx.setTransform(...matrix());
-  ctx.strokeStyle = 'rgba(23,50,79,.5)'; ctx.lineWidth = klemme(r0 * 0.6, 0.7, 2.4) / kam.k; ctx.stroke(pfad(d.schienen));
+  if (!raum) {
+    ctx.setTransform(...matrix());
+    ctx.strokeStyle = satellit ? SCHIENE : 'rgba(23,50,79,.5)'; ctx.lineWidth = klemme(r0 * 0.6, 0.7, 2.4) / kam.k; ctx.stroke(pfad(d.schienen));
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const radius = i => r0 * (i < n * 0.02 ? 1.7 : i < n * 0.1 ? 1.3 : 1) * (d.s[i][4] ? 0.8 : 1);
+  const radius = i => r0 * punktgroesse(d, i);
   const kreise = (farbe, mehr, ab) => {
     ctx.fillStyle = farbe; ctx.beginPath();
     for (const [i, x, y] of hier) { const r = radius(i); if (r > ab) { ctx.moveTo(x + r + mehr, y); ctx.arc(x, y, r + mehr, 0, 7); } }
     ctx.fill();
   };
-  kreise(TINTE, klemme(r0 * 0.35, 0, 1.4), 0);
-  kreise('#fff', 0, 2);
+  if (!raum) { // in 3D malt raum.js die Punkte
+    kreise(TINTE, klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), 0);
+    kreise('#fff', 0, satellit ? 0 : 2);
+  }
 
   // Namen: wichtigste zuerst, nur wo Platz ist
   ctx.font = schrift(14, 500); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
   const hof = rgb(l.farbe);
-  for (const [i, x, y] of hier.slice(0, 110)) {
+  for (const [i, x, y, f] of hier.slice(0, 110)) {
+    if (f < 0.35) continue; // am Horizont wird es zu eng
     const name = d.s[i][1];
     if (!breiten.has(name)) breiten.set(name, ctx.measureText(name).width);
     const x0 = x + radius(i) + 5, x1 = x0 + breiten.get(name), y0 = y - 9, y1 = y + 9;
     if (x1 > W || belegt.some(b => x0 < b[2] + 8 && x1 > b[0] - 8 && y0 < b[3] && y1 > b[1])) continue;
+    if (raum?.verdeckt(d.s[i][2], d.s[i][3], raum.hoehe(d.s[i][2], d.s[i][3]) + hub)) continue;
     belegt.push([x0, y0, x1, y1]);
     text(ctx, name, x0, y, hof);
   }
@@ -529,6 +613,8 @@ function zeichneBahnhoefe(d, l, belegt) { // belegt: Rechtecke, in denen schon e
 function zeichneOben() {
   pctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   pctx.clearRect(0, 0, W, H);
+  if (raum && !(fahrt?.abstand < 3000)) zeichneNamen(pctx);
+  if (fahrt) zeichneFahrt(pctx);
   const d = geladen[offen], ring = zeiger.station ?? (gewaehlt && !pinVon(gewaehlt[0]) ? gewaehlt : null);
   if (d && ring && fokus > 0.5) {
     const [x, y] = aufSchirm(ring[2], ring[3]);
@@ -540,7 +626,7 @@ function zeichneOben() {
     pctx.strokeStyle = `rgba(${w.farbe},${1 - w.t})`; pctx.lineWidth = 4 * (1 - w.t);
     pctx.beginPath(); pctx.ellipse(x, y, 6 + 42 * w.t, 4 + 28 * w.t, 0, 0, 7); pctx.stroke();
   }
-  for (const p of [...pins].sort((a, b) => a.py - b.py)) if (p.px !== null) zeichnePin(p);
+  for (const p of [...pins].sort((a, b) => a.py - b.py)) if (p.px !== null && p.f > 0.06) zeichnePin(p);
 }
 
 /* ---------- Takt ---------- */
@@ -553,7 +639,7 @@ function feder(x, tempo, ziel, staerke, dt) {
   const a = x - ziel, c = tempo + staerke * a, f = Math.exp(-staerke * dt);
   return [ziel + (a + c * dt) * f, (tempo - staerke * c * dt) * f];
 }
-const norden = () => !offen ? 0 : wandert ? nordenBei(kam.x, kam.y) : landVon[offen].dreh;
+const norden = () => (!offen ? 0 : wandert ? nordenBei(kam.x, kam.y) : landVon[offen].dreh) + gier;
 function gleite(dt) { // Zoom und Drehung zum Ziel; danach ist zoomZiel wieder leer
   const z = zoomZiel, nord = norden();
   let k = kam.k, r;
@@ -573,11 +659,55 @@ function gleite(dt) { // Zoom und Drehung zum Ziel; danach ist zoomZiel wieder l
   pruefeStufe(z.hinein, ...anker);
 }
 
+function raumWeg() { raum = null; kipp = boden = gier = 0; $('raum').hidden = true; neuZeichnen = true; wecke(); }
+function kippe(dt) { // Übergang zwischen 2D und 3D; meldet, ob sich noch etwas bewegt
+  const vorher = [raum.blende, kipp, boden];
+  raum.blende = ruhig.matches ? raumZiel : klemme(raum.blende + Math.sign(raumZiel - raum.blende) * dt / 1.3, 0, 1);
+  const u = raum.blende, weich = u * u * (3 - 2 * u);
+  kipp += (neigung * weich - kipp) * (u < 1 ? 1 : 1 - Math.exp(-12 * dt));
+  boden += (raum.hoehe(kam.x, kam.y) - boden) * (u < 1 ? 1 : 1 - Math.exp(-10 * dt));
+  if (!u && !raumZiel) { raumWeg(); return true; }
+  return raum.blende !== vorher[0] || Math.abs(kipp - vorher[1]) > 1e-4 || Math.abs(boden - vorher[2]) * kam.k > 0.05;
+}
+let raumZiel = 0, raumFertig = null;
+async function wechsleAnsicht() {
+  if (fahrt) steigeAus();
+  const zeige = () => { $('ansicht').textContent = raumZiel ? '2D' : '3D'; $('ansicht').ariaLabel = `Zur ${raumZiel ? '2D' : '3D'}-Ansicht wechseln`; };
+  raumZiel = raumZiel ? 0 : 1;
+  zeige();
+  if (raumZiel) {
+    let grund = 'Dein Browser kann die 3D-Ansicht leider nicht anzeigen.';
+    try { raumFertig ??= Promise.all(['raum.js', 'umgebung.js', 'fahrt.js'].map(ladeSkript)).then(() => baueRaum()); await raumFertig; } catch (e) { console.warn(e); raumFertig = null; grund = 'Die 3D-Ansicht konnte nicht geladen werden. Prüfe die Internetverbindung und versuche es noch einmal.'; }
+    const da = await raumFertig;
+    if (!da) { raumZiel = 0; zeige(); $('stand').textContent = grund; return; }
+    if (!raumZiel) return; // inzwischen zurückgeschaltet
+    raum = da; raum.groesse();
+    $('raum').hidden = false;
+  }
+  neuZeichnen = true;
+  wecke();
+}
+
+let satFertig = null;
+function wechsleBild() { // gemalte Karte oder Satellitenbild, in 2D und 3D
+  const melde = grund => { satellit?.aus(); satellit = null; zeige(); if (grund) $('stand').textContent = grund; };
+  const zeige = () => {
+    $('satellit').textContent = satellit ? 'Karte' : 'Satellit'; $('satellit').ariaLabel = satellit ? 'Zur gemalten Karte wechseln' : 'Zum Satellitenbild wechseln';
+    $('bildquelle').hidden = !satellit; document.body.classList.toggle('luftbild', !!satellit);
+    neuZeichnen = true; wecke();
+  };
+  if (satellit) return melde();
+  const ohneNetz = () => { satFertig = null; melde('Die Satellitenbilder konnten nicht geladen werden. Prüfe die Internetverbindung und versuche es noch einmal.'); };
+  satFertig ??= ladeSkript('satellit.js').then(() => baueSatellit(ohneNetz));
+  return satFertig.then(s => { satellit = s; s ? zeige() : melde('Dein Browser kann Satellitenbilder leider nicht anzeigen.'); }, ohneNetz);
+}
+
 function takt(t) {
   const dt = zuletzt ? klemme((t - zuletzt) / 1000, 0.001, 0.034) : 1 / 60;
   zuletzt = t;
   let wach = false;
 
+  if (fahrt) { fahrt.bewege(dt); zeigeAnzeige(); wach = true; }
   if (flug) {
     const f = flug;
     f.t = Math.min(1, f.t + dt / f.dauer);
@@ -591,7 +721,8 @@ function takt(t) {
     if (f.t === 1) { Object.assign(kam, b); flug = null; }
     wach = true;
   }
-  if (!flug && (zoomZiel || drehTempo || Math.abs(kam.r - norden()) > 3e-4)) {
+  if (raum && !fahrt && kippe(dt)) wach = true;
+  if (!flug && !fahrt && (zoomZiel || drehTempo || Math.abs(kam.r - norden()) > 3e-4)) {
     gleite(ruhig.matches ? 1e3 : dt);
     wach = true;
   }
@@ -609,10 +740,10 @@ function takt(t) {
   }
   if (offen && !flug && (wach || neuZeichnen)) pruefeMitte();
   const blende = (v, ziel) => { if (v === ziel) return v; wach = true; return ruhig.matches ? ziel : klemme(v + Math.sign(ziel - v) * dt / 0.5, 0, 1); };
-  einzeln = fokus ? blende(einzeln, wandert ? 0 : 1) : 1;
-  const rand = 0.1 * (sicht.x1 - sicht.x0); // kurz vor dem Bildrand schon laden
+  if (offen || !fokus) einzeln = fokus ? blende(einzeln, wandert ? 0 : 1) : 1; // auf dem Rückweg nach Europa heben sich die Nachbarn nicht noch einmal
+  const rand = 0.1 * (sicht.x1 - sicht.x0), heraus = zoomZiel && !zoomZiel.hinein; // kurz vor dem Bildrand schon laden; beim Herauszoomen kommt kein Land mehr dazu
   for (const l of laender) {
-    const nah = wandert && kam.k > NACHBARN_AB && l.box[0] < sicht.x1 + rand && l.box[2] > sicht.x0 - rand && l.box[1] < sicht.y1 + rand && l.box[3] > sicht.y0 - rand, d = geladen[l.id];
+    const nah = wandert && kam.k > NACHBARN_AB && (!heraus || l.hell) && l.box[0] < sicht.x1 + rand && l.box[2] > sicht.x0 - rand && l.box[1] < sicht.y1 + rand && l.box[3] > sicht.y0 - rand, d = geladen[l.id];
     if (nah) lade(l.id);
     if (offen) { l.hell = blende(l.hell, l.id === offen || nah ? 1 : 0); if (d) d.alpha = blende(d.alpha, l.id === offen || nah ? 1 : 0); }
     else if (!fokus) { l.hell = 0; if (d) d.alpha = 0; } // auf dem Rückweg nach Europa blendet fokus alles aus
@@ -682,8 +813,10 @@ function schaue(px, py) { // Zeiger neu auswerten
 function vergissZeiger() { zeiger.land = zeiger.station = null; wecke(); }
 
 function klick(px, py, tippen) {
+  if (fahrt) return;
   if (!offen) { const id = landBei(px, py); if (id) location.hash = id; return; }
   const p = pinBei(px, py), s = p ? [p.id, p.name, p.x, p.y] : stationBei(px, py, tippen ? 28 : 18);
+  if (s && einsteigen()) { fahreNach([...s.slice(0, 4), landVonStation(s[0])]); return; }
   if (s) {
     const da = pinVon(s[0]);
     gewaehlt = s;
@@ -698,8 +831,11 @@ function klick(px, py, tippen) {
 const mitteFinger = () => { const f = [...finger.values()]; return [f.reduce((s, p) => s + p[0], 0) / f.length, f.reduce((s, p) => s + p[1], 0) / f.length]; };
 const spanne = () => { const [a, b] = [...finger.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
 
+let dreht = false; // rechte Maustaste: Kamera drehen und neigen (nur 3D)
+oben.addEventListener('contextmenu', e => { if (raum) e.preventDefault(); });
 oben.addEventListener('pointerdown', e => {
-  if (e.button > 0) return;
+  dreht = raum && (e.button === 2 || e.button === 0 && e.shiftKey);
+  if (e.button > 0 && !dreht) return;
   oben.setPointerCapture(e.pointerId);
   finger.set(e.pointerId, [e.clientX, e.clientY]);
   if (finger.size === 1) gezogen = 0;
@@ -707,7 +843,7 @@ oben.addEventListener('pointerdown', e => {
   document.activeElement.blur();
 });
 oben.addEventListener('pointermove', e => {
-  if (!finger.has(e.pointerId)) { if (e.pointerType === 'mouse') schaue(e.clientX, e.clientY); return; }
+  if (!finger.has(e.pointerId)) { if (e.pointerType === 'mouse' && !fahrt) schaue(e.clientX, e.clientY); return; }
   const m0 = mitteFinger(), s0 = finger.size === 2 && spanne();
   finger.set(e.pointerId, [e.clientX, e.clientY]);
   if (flug) return;
@@ -716,9 +852,11 @@ oben.addEventListener('pointermove', e => {
   if (gezogen < 5) return;
   oben.classList.add('zieht');
   zeiger.land = zeiger.station = null;
+  if (fahrt) { if (s0) fahrt.naeher(spanne() / s0); fahrt.innen ? (fahrt.blickGier -= dx * 0.003, fahrt.blickNeigung = klemme(fahrt.blickNeigung + dy * 0.002, -0.3, 0.3)) : fahrt.schwenke(dx, dy); return; }
+  if (dreht) { anker = [W / 2, H / 2]; gier += dx * 0.005; neigung = klemme(neigung - dy * 0.004, 0.15, 1.3); neuZeichnen = true; wecke(); return; }
   anker = m1;
-  schiebe(dx, dy);
-  if (s0) { const [min, max] = grenzen(); zoomeAuf(klemme(kam.k * spanne() / s0, min, max), ...m1); pruefeStufe(spanne() > s0, ...m1); }
+  schiebe(dx, dy, ...m1);
+  if (s0) { const [min, max] = grenzen(); zoomeAuf(klemme(kam.k * spanne() / s0, min, max), ...m1); mitteZaehlt = spanne() > s0; pruefeStufe(mitteZaehlt, ...m1); }
   const jetzt = performance.now(), dt = Math.max(8, jetzt - zuletztBewegt) / 1000;
   zuletztBewegt = jetzt;
   tempo = tempo.map((v, i) => v * 0.6 + 0.4 * [dx, dy][i] / dt);
@@ -728,7 +866,7 @@ oben.addEventListener('pointermove', e => {
 function loslassen(e) {
   if (!finger.delete(e.pointerId) || finger.size) return;
   oben.classList.remove('zieht');
-  if (e.type === 'pointercancel' || flug) return;
+  if (e.type === 'pointercancel' || flug || fahrt) return;
   if (gezogen >= 5 && offen && kam.k < ansicht(offen).k * 0.59) { zoome(ansicht(offen).k * 0.6 / kam.k, ...anker); return; } // kleines Land aufgezogen: ganz herangleiten
   if (gezogen < 5) klick(e.clientX, e.clientY, e.pointerType !== 'mouse');
   else if (performance.now() - zuletztBewegt < 60 && !ruhig.matches) schwung = tempo.map(v => klemme(v, -2600, 2600));
@@ -742,16 +880,20 @@ oben.addEventListener('wheel', e => {
   const schritt = klemme(e.deltaY * (e.deltaMode ? 30 : 1), -180, 180);
   zoome(Math.exp(-schritt * (e.ctrlKey ? 0.01 : 0.0024)), e.clientX, e.clientY);
 }, { passive: false });
+$('ansicht').onclick = wechsleAnsicht;
+$('satellit').onclick = wechsleBild;
 $('rein').onclick = () => zoome(1.9);
 $('raus').onclick = () => zoome(1 / 1.9);
 
 addEventListener('keydown', e => {
   if (e.target === $('suche') || e.target.tagName === 'INPUT' && e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (fahrt && ['ArrowUp', 'ArrowDown'].includes(e.key)) { fahrt.soll = klemme(fahrt.soll + (e.key === 'ArrowUp' ? 10 : -10), 0, 300); $('tempo').value = fahrt.soll; e.preventDefault(); return; }
+  if (fahrt && e.key.startsWith('Arrow')) { fahrt.schwenke(e.key === 'ArrowLeft' ? 20 : -20, 0); e.preventDefault(); return; }
   const weg = { ArrowLeft: [900, 0], ArrowRight: [-900, 0], ArrowUp: [0, 900], ArrowDown: [0, -900] }[e.key];
   if (weg && !flug) { schwung = weg; wecke(); e.preventDefault(); }
   else if (e.key === '+') zoome(1.9);
   else if (e.key === '-') zoome(1 / 1.9);
-  else if (e.key === 'Escape') { if (gewaehlt) { gewaehlt = null; zeigeTafel(); wecke(); } else location.hash = ''; }
+  else if (e.key === 'Escape') { if (fahrt) steigeAus(); else if (einsteigen()) brichAb(); else if (gewaehlt) { gewaehlt = null; zeigeTafel(); wecke(); } else location.hash = ''; }
 });
 
 /* ---------- Schilder und Suche ---------- */
@@ -768,8 +910,8 @@ function zeigeStand() {
   $('prozent').textContent = l?.n ? anteil(l) : '';
   $('ort').textContent = l ? l.name : 'Europa';
   $('zurueck').hidden = !l;
-  $('suche').placeholder = l ? 'Bahnhof suchen' : 'Land suchen';
-  $('suche').setAttribute('aria-label', l ? `Bahnhof in ${l.name} suchen` : 'Land suchen');
+  $('suche').placeholder = einsteigen() ? 'Ziel suchen' : l ? 'Bahnhof suchen' : 'Land suchen';
+  $('suche').setAttribute('aria-label', einsteigen() ? 'Zielbahnhof suchen' : l ? `Bahnhof in ${l.name} suchen` : 'Land suchen');
   const staaten = new Set(da.map(p => p.land)).size;
   $('stand').textContent = l
     ? !l.n ? 'Hier gibt es keine Bahnhöfe.' : geladen[offen] ? `${zahl(l.besucht)} von ${zahl(l.n)} Bahnhöfen besucht` : 'Bahnhöfe werden geladen …'
@@ -794,8 +936,19 @@ function zeigeListe() { // neueste Besuche zuerst, danach die ohne Datum nach Na
   }));
   if (!da.length) $('besuchte').append(neu('li', 'Noch keine. Öffne ein Land und klicke auf einen Bahnhof.'));
 }
+const einsteigen = () => typeof einstieg !== 'undefined' && einstieg; // Startbahnhof, während man das Ziel aussucht; fahrt.js kommt erst mit der 3D-Ansicht
+const landVonStation = id => Object.keys(geladen).find(l => geladen[l].s.some(s => s[0] === id)) ?? offen;
 function zeigeTafel() {
-  $('tafel').hidden = !gewaehlt;
+  const von = einsteigen();
+  $('tafel').hidden = !gewaehlt && !von;
+  $('tafelPin').hidden = !!von;
+  $('einsteigen').textContent = von ? 'Abbrechen' : 'Hier in den Zug steigen';
+  if (von) {
+    $('tafelName').textContent = `Ab ${von[1]}`;
+    $('tafelText').textContent = 'Wohin soll es gehen? Such ein Ziel oder klicke auf einen Bahnhof.';
+    $('besuch').hidden = true;
+    return;
+  }
   if (!gewaehlt) return;
   const da = pinVon(gewaehlt[0]);
   $('tafelName').textContent = gewaehlt[1];
@@ -828,7 +981,13 @@ $('sterne').onclick = e => {
   if (p.sterne === 5 && !ruhig.matches) wellen.push({ x: p.x, y: p.y, t: 0, farbe: '255,210,62' });
   nachAenderung();
 };
-$('tafelZu').onclick = () => { gewaehlt = null; zeigeTafel(); wecke(); };
+$('tafelZu').onclick = () => { gewaehlt = null; if (einsteigen()) brichAb(); else { zeigeTafel(); wecke(); } };
+$('einsteigen').onclick = async () => {
+  if (einsteigen()) { brichAb(); return; }
+  const s = gewaehlt;
+  if (!raumZiel) await wechsleAnsicht();
+  if (raum && s) waehleZiel([...s.slice(0, 4), landVonStation(s[0])]);
+};
 
 function zeigeHinweis() { // Namensschild am Zeiger
   const h = $('hinweis'), s = zeiger.station, name = flug ? null : s ? s[1] : offen && zeiger.land !== offen ? landVon[zeiger.land]?.name : null;
@@ -843,22 +1002,33 @@ const glatt = s => s.toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace
 let treffer = [], aktiv = 0;
 function suche() {
   const q = glatt($('suche').value.trim()), d = geladen[offen];
-  const quelle = !q ? [] : offen ? (d?.s ?? []).map(s => ({ name: s[1], alias: s[5], s })) : laender.map(l => ({ name: l.name, l }));
-  const rang = e => Math.min(...[e.name, e.alias].map(n => { const i = n ? ` ${glatt(n)}`.indexOf(q) : -1; return i < 0 ? 9 : i === 1 ? 0 : /[ \-/(]/.test(` ${glatt(n)}`[i - 1]) ? 1 : 2; }));
-  treffer = quelle.map(e => ({ ...e, r: rang(e) })).filter(e => e.r < 9).sort((a, b) => a.r - b.r).slice(0, 8);
+  const start = einsteigen();
+  const quelle = start ? ziele(q, start) : !q ? [] : offen ? (d?.s ?? []).map(s => ({ name: s[1], alias: s[5], s })) : laender.map(l => ({ name: l.name, l }));
+  const rang = e => !q ? 0 : Math.min(...[e.name, e.alias].map(n => { const i = n ? ` ${glatt(n)}`.indexOf(q) : -1; return i < 0 ? 9 : i === 1 ? 0 : /[ \-/(]/.test(` ${glatt(n)}`[i - 1]) ? 1 : 2; }));
+  treffer = quelle.map(e => ({ ...e, r: rang(e) })).filter(e => e.r < 9 && !(start && e.s[0] === start[0])).sort((a, b) => a.r - b.r).slice(0, 8);
   aktiv = 0;
   const ul = $('treffer');
   ul.replaceChildren(...treffer.map((e, i) => {
     const li = document.createElement('li');
     li.id = 'treffer' + i; li.role = 'option'; li.ariaSelected = i === 0;
     li.textContent = e.name;
-    const zusatz = e.s ? [e.alias, pinVon(e.s[0]) && 'besucht'].filter(Boolean).join(', ') : e.l.n ? `${zahl(e.l.n)} ${e.l.n === 1 ? 'Bahnhof' : 'Bahnhöfe'}` : 'keine Bahnhöfe';
+    const zusatz = start ? landVon[e.land].name : e.s ? [e.alias, pinVon(e.s[0]) && 'besucht'].filter(Boolean).join(', ') : e.l.n ? `${zahl(e.l.n)} ${e.l.n === 1 ? 'Bahnhof' : 'Bahnhöfe'}` : 'keine Bahnhöfe';
     if (zusatz) li.append(Object.assign(document.createElement('small'), { textContent: zusatz }));
     li.onpointerdown = ev => { ev.preventDefault(); nimmTreffer(e); };
     return li;
   }));
-  if (q && !treffer.length) ul.append(Object.assign(document.createElement('li'), { className: 'leer', textContent: offen ? `Kein Bahnhof in ${landVon[offen].name} heißt so.` : 'Kein Land gefunden.' }));
-  markiere(!!q);
+  if (q && !treffer.length) ul.append(Object.assign(document.createElement('li'), { className: 'leer', textContent: start ? 'Kein Bahnhof gefunden.' : offen ? `Kein Bahnhof in ${landVon[offen].name} heißt so.` : 'Kein Land gefunden.' }));
+  markiere(!!q || !!start);
+}
+function ziele(q, von) { // für die Zugfahrt: große Bahnhöfe in ganz Europa, dazu alle aus den geladenen Ländern; ohne Eingabe ein paar Vorschläge
+  const fern = z => Math.hypot(z[2] - von[2], z[3] - von[3]), da = new Set();
+  const gross = Object.entries(ZIELE).flatMap(([land, l]) => l.map((z, i) => ({ name: z[1], alias: z[4], s: z, land, i })));
+  if (!q) { // nah und bekannt; in Ländern mit wenigen Bahnhöfen ist auch der erste nicht groß
+    const rang = e => fern(e.s) + e.i * 6000 + 2e5 * (e.i + 1) / landVon[e.land].n;
+    return gross.filter(e => e.i < 6 && fern(e.s) > 6000 && fern(e.s) < 90000).sort((a, b) => rang(a) - rang(b)).slice(0, 8);
+  }
+  const alle = [...gross, ...Object.entries(geladen).flatMap(([land, d]) => d.s.map(s => ({ name: s[1], alias: s[5], s, land })))];
+  return alle.filter(e => !da.has(e.s[0]) && da.add(e.s[0]));
 }
 function markiere(auf) {
   $('treffer').hidden = !auf;
@@ -871,6 +1041,7 @@ function nimmTreffer(e) {
   if (!e) return;
   $('suche').value = '';
   suche();
+  if (einsteigen()) { fahreNach([...e.s.slice(0, 4), e.land]); return; }
   if (e.l) { location.hash = e.l.id; return; }
   geheZu(e.s, offen);
   $('tafelPin').focus();
@@ -936,6 +1107,7 @@ function zeige() { // Adresse #DE öffnet Deutschland, leer zeigt Europa; so fun
   const id = landVon[location.hash.slice(1)] ? location.hash.slice(1) : null;
   const war = offen, weiter = nahtlos;
   nahtlos = false;
+  if (!weiter && fahrt) steigeAus(); // „Europa“ oder „Zurück“ im Browser: erst aussteigen
   if (id !== offen) { offen = id; if (!id || !weiter || !war) gewaehlt = null; }
   if (!id || !weiter) wandert = false;
   if (id) lade(id);
@@ -952,10 +1124,12 @@ function zeige() { // Adresse #DE öffnet Deutschland, leer zeigt Europa; so fun
 function messe() {
   W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2);
   for (const c of [grund, oben]) { c.width = W * dpr; c.height = H * dpr; }
+  raum?.groesse();
   neuZeichnen = true;
 }
-addEventListener('resize', () => { messe(); if (offen) wecke(); else fliege(ansicht(null), 0.3); });
-addEventListener('hashchange', zeige);
+new ResizeObserver(() => document.body.style.setProperty('--fuss', document.querySelector('footer').offsetHeight + 'px')).observe(document.querySelector('footer')); // mit Bildquelle wird die Fußzeile höher
+addEventListener('resize', () => { messe(); if (offen || fahrt) wecke(); else fliege(ansicht(null), 0.3); });
+addEventListener('hashchange', () => { if ((landVon[location.hash.slice(1)]?.id ?? null) !== offen) zeige(); }); // zwei Wechsel kurz nacheinander melden sich zweimal mit derselben Adresse
 addEventListener('storage', e => { if (e.key === SPEICHER) { lesePins(); zeigeStand(); zeigeTafel(); wecke(); } }); // zweiter Tab
 
 messe();
