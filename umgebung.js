@@ -170,7 +170,9 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
 
   /* ----- Bäume und Häuser: je Feld eine Liste ----- */
   const LICHT = `
-    vec3 beleuchte(vec3 f, vec3 n, float schatten) { float l = max(dot(n, sonne), 0.); return f * (vec3(.57, .61, .69) + vec3(.58, .52, .41) * l * schatten + .06 * n.z); }`;
+    vec3 beleuchte(vec3 f, vec3 n, float schatten) { // warme Sonne, blauer Himmel von oben, vom Boden zurückgeworfenes Licht von unten
+      return f * (mix(vec3(.62, .58, .52), vec3(.68, .73, .82), n.z * .5 + .5) + vec3(.56, .48, .33) * max(dot(n, sonne), 0.) * schatten);
+    }`;
   const modell = programm(`#version 300 es
     precision highp float; precision highp int;
     layout(location = 0) in vec3 p; layout(location = 1) in vec3 n; layout(location = 2) in float t; layout(location = 3) in vec3 ort; layout(location = 4) in vec3 art;
@@ -193,7 +195,7 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
       if (teil == 1.) { f = mix(vec3(.13, .29, .17), vec3(.22, .38, .2), r) * (.72 + .45 * tief); n = normalize(n + vec3(0, 0, .5)); }
       else if (teil == 2.) { f = mix(mix(vec3(.27, .45, .16), vec3(.42, .56, .2), r), vec3(.62, .6, .22), step(.9, e) * .6) * (.66 + .5 * tief); n = normalize(n + vec3(0, 0, .6)); }
       else if (teil == 3. || teil == 6.) {
-        f = r < .35 ? vec3(.95, .93, .88) : r < .55 ? vec3(.94, .86, .68) : r < .7 ? vec3(.86, .74, .6) : r < .76 ? vec3(.78, .53, .43) : vec3(.83, .86, .87);
+        f = r < .35 ? vec3(.95, .93, .88) : r < .55 ? vec3(.94, .86, .68) : r < .7 ? vec3(.86, .74, .6) : r < .76 ? vec3(.78, .53, .43) : vec3(.90, .91, .89);
         if (teil == 3.) { // Fensterraster auf den Wänden
           vec2 w = vec2(abs(dot(dFdx(lokal), vec3(1, 0, 0))) + abs(dot(dFdy(lokal), vec3(1, 0, 0))) < 1e-4 ? lokal.y : lokal.x, lokal.z) / vec2(2.4, 2.8), g = abs(fract(w) - .5), k = fwidth(w);
           float fenster = (1. - smoothstep(.2 - k.x, .2 + k.x, g.x)) * (1. - smoothstep(.27 - k.y, .27 + k.y, g.y)) * step(.2, lokal.z);
@@ -212,10 +214,11 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
     const wasserNah = [[128, 128], [0, 0], [256, 0], [0, 256], [256, 256]].some(([x, y]) => imWasser(x0 + x, y0 + y));
     const belegt = [];
     if (f.staedte.length) for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) { // Häuser
-      const g = streu(f.bx * 9 + i, f.by * 9 + j), x = (i + 0.2 + 0.6 * streu(f.bx * 9 + i, f.by * 9 + j + 5000)) * FELDG / 9, y = (j + 0.2 + 0.6 * g) * FELDG / 9, [h, ort, d, steil] = feld(x, y), wurf = streu(f.bx * 9 + i + 777, f.by * 9 + j);
+      const weg = n => 0.13 * (1 - n % 3); // jede dritte Reihe grenzt an eine Straße (landschaft in raum.js): etwas abrücken
+      const g = streu(f.bx * 9 + i, f.by * 9 + j), x = (i + 0.2 + weg(i) + 0.6 * streu(f.bx * 9 + i, f.by * 9 + j + 5000)) * FELDG / 9, y = (j + 0.2 + weg(j) + 0.6 * g) * FELDG / 9, [h, ort, d, steil] = feld(x, y), wurf = streu(f.bx * 9 + i + 777, f.by * 9 + j);
       if (h < 0.1 || steil > 0.16 || ort <= 0 || wurf > 0.25 + ort * 1.1 || d < 24 || wasserNah && imWasser(x0 + x, y0 + y)) continue;
       const gross = f.staedte.some(o => o[3] && Math.hypot(o[0] - x0 - x, o[1] - y0 - y) < o[2] * 0.55), art = gross && g < 0.6 && d > 75 ? 'block' : 'haus';
-      listen[art].push(x, y, h, art === 'block' ? 0.75 + 0.6 * wurf : 0.95 + 0.5 * wurf, Math.round(g * 6) * 0.26 + (wurf > 0.5 ? 1.57 : 0), streu(f.bx * 9 + i, f.by * 9 + j + 99));
+      listen[art].push(x, y, h, art === 'block' ? 0.75 + 0.6 * wurf : 0.95 + 0.5 * wurf, (g - 0.5) * 0.24 + (wurf > 0.5 ? 1.57 : 0), streu(f.bx * 9 + i, f.by * 9 + j + 99));
       belegt.push([x, y]);
     }
     for (const [ox, oy, r] of f.staedte) { // jeder kleinere Ort hat eine Kirche

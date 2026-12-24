@@ -9,7 +9,7 @@ const ruhig = matchMedia('(prefers-reduced-motion: reduce)');
 const klemme = (v, a, b) => Math.max(a, Math.min(b, v));
 const zahl = n => n.toLocaleString('de-DE');
 
-const MEER = '#a9dcf5', KUESTE = '#d6f3fd', TINTE = '#17324f', UMLAND = [226, 225, 215], GEDIMMT = [238, 240, 236], SCHATTEN = [104, 128, 150];
+const TIEFSEE = '#97d1f0', MEER = '#a9dcf5', KUESTE = '#d6f3fd', TINTE = '#17324f', UMLAND = [226, 225, 215], GEDIMMT = [238, 240, 236], SCHATTEN = [104, 128, 150];
 const GRENZE = 'rgba(255,255,255,.7)', SCHIENE = 'rgba(255,226,150,.75)'; // auf dem Satellitenbild
 // Farben einer klassischen politischen Europakarte
 const FARBEN = [
@@ -80,19 +80,53 @@ function pruefeBlick() {
 
 const laender = EUROPA.laender.map(l => ({ ...l, geo: geometrie(l.form, true), ganz: pfad(geometrie(l.form, true), ALLES), farbe: FARBEN.find(f => f[1].includes(l.id))[0], hub: 0, vHub: 0, hell: 0 }));
 for (const l of laender) l.umfang = l.geo.linien.reduce((u, f) => [Math.min(u[0], f.x0), Math.min(u[1], f.y0), Math.max(u[2], f.x1), Math.max(u[3], f.y1)], [1e9, 1e9, -1e9, -1e9]);
+// Platz für den Landesnamen: das größte Rechteck von der Form eines Schriftzugs, das in die größte Fläche des Landes passt -> Mitte und Breite
+function namensplatz(l) {
+  if (!l.geo.linien.length) return [...l.mitte, 0]; // Vatikan: zu klein für einen Umriss
+  const groesse = f => (f.x1 - f.x0) * (f.y1 - f.y0), { p, x0, x1, y0, y1 } = l.geo.linien.reduce((a, b) => groesse(b) > groesse(a) ? b : a), N = 48, hoch = (y1 - y0) / N, form = 0.62 * l.name.length;
+  const zeilen = Array.from({ length: N }, (_, j) => { // Stücke des Landes auf jeder Höhe
+    const y = y0 + (j + 0.5) * hoch, x = [];
+    for (let i = 0, n = p.length; i < n; i += 2) { const a = p[i + 1], X = p[(i + 2) % n], b = p[(i + 3) % n]; if (a > y !== b > y) x.push(p[i] + (X - p[i]) * (y - a) / (b - a)); }
+    x.sort((a, b) => a - b);
+    return Array.from({ length: x.length >> 1 }, (_, i) => [x[2 * i], x[2 * i + 1]]);
+  });
+  let best = [...l.mitte, 0], punkte = 0;
+  zeilen.forEach((stuecke, j) => stuecke.forEach(([a, b]) => {
+    for (let r = 0; ; r++) { // nach oben und unten wachsen, solange das Stück durchgeht
+      for (const z of [zeilen[j - r], zeilen[j + r]]) { const s = z?.find(s => s[0] < b && s[1] > a); if (!s) return; a = Math.max(a, s[0]); b = Math.min(b, s[1]); }
+      const breite = Math.min(b - a, (2 * r + 1) * hoch * form), wert = breite - 0.15 * Math.abs((a + b) / 2 - (x0 + x1) / 2) - 0.15 * Math.abs(y0 + (j + 0.5) * hoch - (y0 + y1) / 2); // im Zweifel nah an der Mitte
+      if (wert > punkte) { punkte = wert; best = [(a + b) / 2, y0 + (j + 0.5) * hoch, b - a]; }
+    }
+  }));
+  return best;
+}
+for (const l of laender) l.platz = namensplatz(l);
 const landVon = Object.fromEntries(laender.map(l => [l.id, l]));
 const umland = geometrie(EUROPA.umland, true), seen = geometrie(EUROPA.seen, true);
 // Meer, das zur Küste hin heller wird: einmal grob vorgezeichnet (1 Bildpunkt = 8 km) und dann nur noch vergrößert
 const MEERBOX = [-840000, -408000, 1696000, 912000]; // x, y, Breite, Höhe
 const meerbild = vorlage(2120, k => {
-  k.fillStyle = MEER; k.fillRect(0, 0, 2120, 1140);
-  k.fillStyle = k.shadowColor = KUESTE;
-  for (const weich of [44, 14]) {
-    k.shadowBlur = weich;
+  k.fillStyle = TIEFSEE; k.fillRect(0, 0, 2120, 1140);
+  for (const [weich, farbe] of [[170, MEER], [44, KUESTE], [14, KUESTE]]) {
+    k.shadowBlur = weich; k.fillStyle = k.shadowColor = farbe;
     k.setTransform(1 / 800, 0, 0, 1 / 800, -MEERBOX[0] / 800, -MEERBOX[1] / 800);
     for (const p of [pfad(geometrie(EUROPA.umland, true), ALLES), ...laender.map(l => l.ganz)]) k.fill(p, 'evenodd');
   }
 }, 1140);
+
+// Licht und Schatten der Berge (tools/hoehen-bauen.mjs), ein graues Bild: heller als Mittelgrau hellt auf, dunkler dunkelt ab. Ohne die Datei bleibt die Karte flach.
+let relief = null;
+function reliefGeladen(rahmen, bild) { // wird von data/relief.js aufgerufen
+  const b = new Image();
+  b.onload = () => { relief = [b, ...rahmen]; neuZeichnen = true; wecke(); };
+  b.src = bild;
+}
+function schattiere() { // die Leinwand rechnet gerade in Karteneinheiten
+  if (!relief || kam.k >= 0.1) return;
+  ctx.globalCompositeOperation = 'hard-light'; ctx.globalAlpha = klemme(1 - kam.k * 10, 0, 0.85); // aus der Nähe wären es nur noch Flecken
+  ctx.drawImage(...relief);
+  ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+}
 
 const geladen = {}; // je Land: Stationen, Schienen, feiner Umriss
 function landGeladen(id, d) { // wird von data/<Land>.js aufgerufen
@@ -447,8 +481,11 @@ function zeichneLand(l, form, farbe, versatz) {
   // Skalierung um die Landesmitte
   const [mx, my] = l.mitte, e = m[4] + (1 - f) * (m[0] * mx + m[2] * my), g = m[5] + (1 - f) * (m[1] * mx + m[3] * my);
   if (versatz > 0.2) {
-    ctx.setTransform(m[0] * f, m[1] * f, m[2] * f, m[3] * f, e + versatz * dpr * 0.6, g + versatz * dpr);
-    ctx.fillStyle = '#04202a88'; ctx.fill(form, 'evenodd');
+    ctx.fillStyle = 'rgba(12,38,66,.15)';
+    for (const t of [0.35, 0.75, 1.2, 1.7]) { // vier Lagen übereinander: nah am Land dunkel, außen zart
+      ctx.setTransform(m[0] * f, m[1] * f, m[2] * f, m[3] * f, e + t * versatz * dpr * 0.6, g + t * versatz * dpr);
+      ctx.fill(form, 'evenodd');
+    }
   }
   ctx.setTransform(m[0] * f, m[1] * f, m[2] * f, m[3] * f, e, g);
   ctx.fillStyle = farbe; ctx.fill(form, 'evenodd');
@@ -461,7 +498,7 @@ function zeichneKarte() {
   pruefeBlick();
   if (satellit) { zeichneLuftbild(); return; }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = MEER; ctx.fillRect(0, 0, grund.width, grund.height);
+  ctx.fillStyle = TIEFSEE; ctx.fillRect(0, 0, grund.width, grund.height);
   const nah = naheLaender().sort((a, b) => (a.id === offen) - (b.id === offen)); // das offene zuletzt, damit sein Schatten auf die Nachbarn fällt
   const m = matrix(), farbe = l => rgb(l.farbe, GEDIMMT, 0.6 * fokus * (1 - l.hell));
   ctx.setTransform(...m);
@@ -482,8 +519,9 @@ function zeichneKarte() {
   for (const l of laender) if (!nah.includes(l)) grenze(l, l.geo, 0.5 * fokus);
   for (const l of nah) zeichneLand(l, pfad(geladen[l.id].form), farbe(l), l.id === offen || !offen ? 5 * fokus * einzeln : 0);
   ctx.setTransform(...m);
+  schattiere();
   ctx.lineWidth = 1.5 / kam.k;
-  if (einzeln < 1) for (const l of nah) grenze(l, geladen[l.id].form, 0.3 + 0.7 * einzeln);
+  for (const l of nah) grenze(l, geladen[l.id].form, 0.3);
   ctx.fillStyle = KUESTE; ctx.fill(pfad(seen), 'evenodd');
 
   zeichneNamen(ctx);
@@ -491,6 +529,7 @@ function zeichneKarte() {
     // Angehobenes Land ganz oben, samt seinen Seen
     for (const l of laender) if (l.hub >= 0.01) {
       const k = zeichneLand(l, l.ganz, rgb(l.farbe, [255, 255, 255], 0.35 * klemme(l.hub, 0, 1)), 9 * l.hub);
+      ctx.save(); ctx.clip(l.ganz, 'evenodd'); schattiere(); ctx.restore();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * klemme(l.hub, 0, 1) / k; ctx.stroke(l.ganz);
       ctx.save(); ctx.clip(l.ganz, 'evenodd'); ctx.fillStyle = KUESTE; ctx.fill(pfad(seen), 'evenodd'); ctx.restore();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -529,7 +568,8 @@ function zeichneNamen(c) { // Bahnhöfe und Landesnamen, in 3D auf der oberen Eb
   if (fokus === 1) return;
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.globalAlpha = 1 - fokus;
-  for (const l of laender) if (raum || l.hub < 0.01) zeichneLandname(l, c);
+  const vergeben = []; // große Länder zuerst; wo es zu eng ist, fällt der kleinere Name weg
+  for (const l of nachGroesse) if (raum || l.hub < 0.01) zeichneLandname(l, c, vergeben);
   c.globalAlpha = 1;
 }
 
@@ -538,29 +578,39 @@ function text(c, t, x, y, hof) {
   c.strokeStyle = hof; c.lineWidth = 3.5; c.lineJoin = 'round';
   c.strokeText(t, x, y); c.fillText(t, x, y);
 }
-function zeichneLandname(l, ctx) {
-  const [x, y, f = 1] = aufSchirm(...l.mitte, raum && raum.hoehe(...l.mitte) + raum.hebung(l)), b = (l.box[2] - l.box[0]) * kam.k * f, h = (l.box[3] - l.box[1]) * kam.k * f;
-  if (b < 5 && l.hub < 0.01) { // Zwergstaaten als Punkt, damit man sie findet
+const nachGroesse = [...laender].sort((a, b) => b.platz[2] - a.platz[2]);
+function zeichneLandname(l, ctx, vergeben = []) { // vergeben: Rechtecke, in denen schon ein Name steht
+  const wo = raum || !l.hub ? l.platz : l.platz.map((v, i) => i < 2 ? l.mitte[i] + (v - l.mitte[i]) * hubFaktor(l) : v); // in 2D wächst das Land um seine Mitte, der Name wandert mit
+  const auf = ([x, y]) => aufSchirm(x, y, raum && raum.hoehe(x, y) + raum.hebung(l));
+  if ((l.box[2] - l.box[0]) * kam.k < 5 && l.hub < 0.01) { // Zwergstaaten als Punkt, damit man sie findet
+    const [x, y] = auf(l.mitte);
     ctx.fillStyle = rgb(l.farbe); ctx.strokeStyle = TINTE; ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7); ctx.fill(); ctx.stroke();
     return;
   }
-  let px = klemme(Math.sqrt(b * h) * 0.13, 11, 24);
-  ctx.font = schrift(px); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
-  px *= Math.min(1, b * 0.9 / ctx.measureText(l.name).width); // schrumpfen, bis der Name ins Land passt
-  if (px < 10 && l.hub < 0.01) return;
-  px = Math.max(px, 17 * klemme(l.hub, 0, 1));
-  const hof = rgb(l.farbe, [255, 255, 255], 0.35 * klemme(l.hub, 0, 1));
+  const [x, y, f = 1] = auf(wo), hub = klemme(l.hub, 0, 1);
+  ctx.font = schrift(20); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
+  const breit = ctx.measureText(l.name).width / 20; // je Pixel Schriftgröße
+  const platz = l.platz[2] * kam.k * f;
+  let px = Math.min(platz * 1.12 / breit, 10 + 0.07 * platz, 26); // darf ein wenig über den Rand ragen
+  if (px < 10.5 && l.hub < 0.01) { px = 10.5; if (px * breit > 0.95 * (l.box[2] - l.box[0]) * kam.k * f) return; } // schmales Land mit Inseln: klein über alles hinweg
+  px = Math.max(px, 17 * hub);
+  const h = px * (l.besucht ? 1.15 : 0.6), kasten = [x - px * breit / 2, y - h, x + px * breit / 2, y + h];
+  if (l.hub < 0.01 && vergeben.some(b => kasten[0] < b[2] + 3 && kasten[2] > b[0] - 3 && kasten[1] < b[3] && kasten[3] > b[1])) return;
+  vergeben.push(kasten);
+  const hof = rgb(l.farbe, [255, 255, 255], 0.35 * hub);
   ctx.font = schrift(px);
   text(ctx, l.name, x, l.besucht ? y - px * 0.45 : y, hof);
   if (l.besucht) { ctx.font = schrift(Math.max(px * 0.8, 10)); text(ctx, anteil(l), x, y + px * 0.6, hof); }
 }
 
+const punktdeckung = r0 => satellit ? 1 : klemme(0.5 + (r0 - 1.05) * 0.5, 0.5, 1); // von weitem treten die kleinen zurück, sonst ist das Land schwarz vor Punkten
 let sichtbar = []; // [Station, x, y, Rang im Land von 0 bis 1] aller Stationen im Bild
 const breiten = new Map();
 // Punktgröße richtet sich danach, wie dicht die Bahnhöfe auf dem Schirm liegen; wichtige sind größer, stillgelegte und kleine Halte kleiner.
 const grundgroesse = d => klemme(d.abstand * kam.k * 0.36, 1.05, 5);
-const punktgroesse = (d, i) => (i < d.s.length * 0.02 ? 1.7 : i < d.s.length * 0.1 ? 1.3 : 1) * (d.s[i][4] ? 0.8 : 1);
+const wichtig = (d, i) => i < d.s.length * 0.02;
+const punktgroesse = (d, i) => (wichtig(d, i) ? 1.9 : i < d.s.length * 0.1 ? 1.3 : 1) * (d.s[i][4] ? 0.8 : 1);
 function zeichneBahnhoefe(d, l, belegt, ctx) { // belegt: Rechtecke, in denen schon ein Name steht
   const n = d.s.length;
   const deckung = d.alpha * fokus;
@@ -579,29 +629,43 @@ function zeichneBahnhoefe(d, l, belegt, ctx) { // belegt: Rechtecke, in denen sc
   ctx.globalAlpha = deckung;
   if (!raum) {
     ctx.setTransform(...matrix());
-    ctx.strokeStyle = satellit ? SCHIENE : 'rgba(23,50,79,.5)'; ctx.lineWidth = klemme(r0 * 0.6, 0.7, 2.4) / kam.k; ctx.stroke(pfad(d.schienen));
+    const nah = klemme((kam.k - 0.065) / 0.025, 0, 1); // aus der Nähe schwarz-weiß gestrichelt wie Eisenbahnen auf Wanderkarten; weiter weg wären es zu viele Striche für flüssiges Schieben
+    ctx.strokeStyle = satellit ? SCHIENE : `rgba(23,50,79,${0.42 + 0.4 * nah})`; ctx.lineWidth = (klemme(r0 * 0.6, 0.7, 2.4) + 1.2 * nah) / kam.k; ctx.stroke(pfad(d.schienen));
+    if (nah && !satellit) {
+      ctx.setLineDash([9 / kam.k, 9 / kam.k]); ctx.strokeStyle = `rgba(255,255,255,${nah})`; ctx.lineWidth = 1.7 / kam.k; ctx.stroke(pfad(d.schienen)); ctx.setLineDash([]);
+    }
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   const radius = i => r0 * punktgroesse(d, i);
-  const kreise = (farbe, mehr, ab) => {
+  const kreise = (farbe, mehr, welche) => {
     ctx.fillStyle = farbe; ctx.beginPath();
-    for (const [i, x, y] of hier) { const r = radius(i); if (r > ab) { ctx.moveTo(x + r + mehr, y); ctx.arc(x, y, r + mehr, 0, 7); } }
+    for (const [i, x, y] of welche) { const r = radius(i); ctx.moveTo(x + r + mehr, y); ctx.arc(x, y, r + mehr, 0, 7); }
     ctx.fill();
   };
   if (!raum) { // in 3D malt raum.js die Punkte
-    kreise(TINTE, klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), 0);
-    kreise('#fff', 0, satellit ? 0 : 2);
+    const rand = klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), hell = satellit ? 1 : klemme((r0 - 1.5) / 0.5, 0, 1);
+    // Mit weißer Mitte in sechs Schüben, die wichtigen zuletzt: So behält jeder Punkt seinen Rand, auch wenn sich viele überdecken.
+    const schuebe = Array.from({ length: 12 }, () => []);
+    for (const h of hier) schuebe[wichtig(d, h[0]) ? 6 + h[0] % 6 : hell ? h[0] % 6 : 0].push(h);
+    schuebe.forEach((dran, i) => {
+      const gross = i > 5;
+      ctx.globalAlpha = deckung * (gross ? 1 : punktdeckung(r0)); kreise(TINTE, gross ? Math.max(rand, 1.1) : rand, dran);
+      if (gross || hell) { ctx.globalAlpha = deckung * (gross ? 1 : hell); kreise('#fff', 0, dran); }
+    });
+    ctx.globalAlpha = deckung;
   }
 
   // Namen: wichtigste zuerst, nur wo Platz ist
-  ctx.font = schrift(14, 500); ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = TINTE;
   const hof = rgb(l.farbe);
+  let zuletztGross = null;
   for (const [i, x, y, f] of hier.slice(0, 110)) {
     if (f < 0.35) continue; // am Horizont wird es zu eng
-    const name = d.s[i][1];
-    if (!breiten.has(name)) breiten.set(name, ctx.measureText(name).width);
-    const x0 = x + radius(i) + 5, x1 = x0 + breiten.get(name), y0 = y - 9, y1 = y + 9;
+    const name = d.s[i][1], gross = wichtig(d, i);
+    if (gross !== zuletztGross) ctx.font = (zuletztGross = gross) ? schrift(15) : schrift(13.5, 500);
+    if (!breiten.has(name + gross)) breiten.set(name + gross, ctx.measureText(name).width);
+    const x0 = x + radius(i) + 5, x1 = x0 + breiten.get(name + gross), y0 = y - 9, y1 = y + 9;
     if (x1 > W || belegt.some(b => x0 < b[2] + 8 && x1 > b[0] - 8 && y0 < b[3] && y1 > b[1])) continue;
     if (raum?.verdeckt(d.s[i][2], d.s[i][3], raum.hoehe(d.s[i][2], d.s[i][3]) + hub)) continue;
     belegt.push([x0, y0, x1, y1]);
@@ -672,7 +736,7 @@ function kippe(dt) { // Übergang zwischen 2D und 3D; meldet, ob sich noch etwas
 let raumZiel = 0, raumFertig = null;
 async function wechsleAnsicht() {
   if (fahrt) steigeAus();
-  const zeige = () => { $('ansicht').textContent = raumZiel ? '2D' : '3D'; $('ansicht').ariaLabel = `Zur ${raumZiel ? '2D' : '3D'}-Ansicht wechseln`; };
+  const zeige = () => { $('ansicht').lastElementChild.textContent = raumZiel ? '2D' : '3D'; $('ansicht').ariaLabel = `Zur ${raumZiel ? '2D' : '3D'}-Ansicht wechseln`; };
   raumZiel = raumZiel ? 0 : 1;
   zeige();
   if (raumZiel) {
@@ -692,7 +756,7 @@ let satFertig = null;
 function wechsleBild() { // gemalte Karte oder Satellitenbild, in 2D und 3D
   const melde = grund => { satellit?.aus(); satellit = null; zeige(); if (grund) $('stand').textContent = grund; };
   const zeige = () => {
-    $('satellit').textContent = satellit ? 'Karte' : 'Satellit'; $('satellit').ariaLabel = satellit ? 'Zur gemalten Karte wechseln' : 'Zum Satellitenbild wechseln';
+    $('satellit').lastElementChild.textContent = satellit ? 'Karte' : 'Satellit'; $('satellit').ariaLabel = satellit ? 'Zur gemalten Karte wechseln' : 'Zum Satellitenbild wechseln';
     $('bildquelle').hidden = !satellit; document.body.classList.toggle('luftbild', !!satellit);
     neuZeichnen = true; wecke();
   };
@@ -875,6 +939,7 @@ function loslassen(e) {
 oben.addEventListener('pointerup', loslassen);
 oben.addEventListener('pointercancel', loslassen);
 oben.addEventListener('pointerleave', vergissZeiger);
+oben.addEventListener('touchend', e => e.preventDefault(), { passive: false }); // sonst schickt das Handy einen Mausklick hinterher, und der träfe die Tafel, die gerade unter dem Finger erschienen ist
 oben.addEventListener('wheel', e => {
   e.preventDefault();
   const schritt = klemme(e.deltaY * (e.deltaMode ? 30 : 1), -180, 180);
@@ -907,7 +972,8 @@ function zeigeStand() {
   for (const p of da) if (landVon[p.land]?.n) landVon[p.land].besucht++;
   neuZeichnen = true;
   $('prozent').hidden = !l?.n;
-  $('prozent').textContent = l?.n ? anteil(l) : '';
+  $('prozent').firstElementChild.textContent = l?.n ? anteil(l) : '';
+  if (l?.n) $('prozent').style.setProperty('--anteil', l.besucht / l.n);
   $('ort').textContent = l ? l.name : 'Europa';
   $('zurueck').hidden = !l;
   $('suche').placeholder = einsteigen() ? 'Ziel suchen' : l ? 'Bahnhof suchen' : 'Land suchen';
@@ -1136,3 +1202,4 @@ messe();
 lesePins();
 Object.assign(kam, ansicht(null));
 zeige();
+ladeSkript('data/relief.js').catch(() => {}); // fehlt es, bleibt die Karte flach

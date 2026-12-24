@@ -202,7 +202,7 @@ async function baueRaum() {
     for (const l of sichtbare) { k.strokeStyle = rgb(l.farbe.map(v => v * 0.62)); k.stroke(pfad(form(l), bereich)); }
     k.globalCompositeOperation = 'destination-out'; k.fill(pfad(seen, bereich), 'evenodd'); k.globalCompositeOperation = 'source-over';
     }
-    k.strokeStyle = luftbild() ? SCHIENE : 'rgba(23,50,79,.62)';
+    k.strokeStyle = luftbild() ? SCHIENE : 'rgba(23,50,79,.5)';
     for (const l of laenderDa) if (sichtbare.includes(l)) { k.lineWidth = Math.max(1.1 * stift, 5); k.stroke(pfad(geladen[l.id].schienen, bereich)); }
     if (strecke) {
       k.beginPath(); for (let i = 0; i < strecke.n; i += 4) k.lineTo(strecke.x[i], strecke.y[i]);
@@ -309,7 +309,12 @@ async function baueRaum() {
       f = mix(f, vec3(.60, .64, .42), smoothstep(grenze - 40., grenze + 20., h));
       f = mix(f, mix(vec3(.17, .32, .16), vec3(.29, .43, .20), rausch(p / 17.)), smoothstep(.515, .54, wald(p) + steil * .25 - stadt * .6) * smoothstep(grenze + 12., grenze - 12., h) * smoothstep(.95, .7, steil));
       f = mix(f, vec3(.62, .60, .56) * (.8 + .35 * rausch(p / vec2(14., 9.))), smoothstep(.34, .56, steil + .22 * (rausch(p / 31.) - .5) + .12 * (rausch(p / 8.) - .5)));
-      f = mix(f, mix(vec3(.60, .69, .42), vec3(.74, .72, .67), rausch(p / 26.)), smoothstep(.12, .5, stadt) * .75);
+      float ort = smoothstep(.12, .5, stadt);
+      f = mix(f, mix(vec3(.55, .68, .36), vec3(.72, .73, .58), rausch(p / 26.)), ort * .75);
+      vec2 g = abs(fract(p / 85.3333 + .5) - .5) * 85.3333; float weg = min(g.x, g.y), k = fwidth(p.x) + fwidth(p.y); // Straßen zwischen den Häuserreihen, siehe bepflanze
+      vec3 strasse = mix(vec3(.56, .56, .57), vec3(.80, .78, .73), smoothstep(2.3, 2.3 + k, weg)); // Asphalt mit hellem Gehweg
+      f = mix(f, strasse, (1. - smoothstep(3.2, 3.2 + k, weg)) * smoothstep(.25, .4, stadt) * smoothstep(.2, .12, steil) * (1. - smoothstep(1200., 2600., fern)));
+      fein = mix(fein, rausch(p / .8), .4 * smoothstep(260., 60., fern));
       return f * (.86 + .28 * fein);
     }
     vec4 aus1(sampler2D t, vec4 r, vec2 dx, vec2 dy) { vec2 g = 1. / (r.zw - r.xy); return textureGrad(t, (ort - r.xy) * g, dx * g, dy * g); }
@@ -328,12 +333,15 @@ async function baueRaum() {
       vec3 wasser = textureLod(meer, (ort - meerRand.xy) / meerRand.zw, 0.).rgb;
       vec3 landfarbe = f.a > .01 ? f.rgb / f.a : vec3(0);
       // Neigung aus vier Nachbarhöhen, Licht von Nordwesten wie auf Reliefkarten
-      float nah = nahAn * innen(ort, nahRand, 250.), e = mix(max(schritt * .5, 60.), 7., nah), h = hoehe(ort), fern = length(weg - auge);
+      float nah = nahAn * innen(ort, nahRand, 250.), e = mix(clamp(max(length(dx), length(dy)), 60., 2500.), 7., nah), h = hoehe(ort), fern = length(weg - auge);
       vec2 hang = vec2(hoehe(ort + vec2(e, 0)) - hoehe(ort - vec2(e, 0)), hoehe(ort + vec2(0, e)) - hoehe(ort - vec2(0, e))) / (2. * e);
       float steil = length(hang); vec3 n = normalize(vec3(-hang * relief, 1));
       if (naehe > 0.) { float hell = dot(landfarbe, vec3(.3, .5, .2)); landfarbe = mix(landfarbe, landschaft(ort, h, steil, nah > 0. ? nahwert(ort).g * nah : 0., fern), naehe * mix(.35, .82, smoothstep(.45, .66, hell))); }
       landfarbe = mix(landfarbe, vec3(.965, .98, 1), smoothstep(210., 290., h + 40. * n.z - 30. - naehe * (steil * 190. - 45. + 60. * rausch(ort / 40.))) * .92 * (1. - luftbild));
-      float licht = clamp((dot(n, sonne) - sonne.z) * .9, -.42, .26) * blende; licht = mix(-.55, licht, imLicht(weg, n));
+      float hell0 = dot(n, sonne) - sonne.z, licht = (hell0 < 0. ? -.62 * (1. - exp(hell0 * 1.7)) : .3 * (1. - exp(-hell0 * 3.2))) * blende; // läuft weich aus, sonst wären ganze Schattenhänge eine einzige Fläche
+      float w0 = e * 5., tal = ((hoehe(ort + vec2(w0, w0)) + hoehe(ort - vec2(w0, w0)) + hoehe(ort + vec2(w0, -w0)) + hoehe(ort + vec2(-w0, w0))) * .25 - h) * relief / w0 * 2.4 * blende;
+      landfarbe *= tal > 0. ? mix(vec3(1), vec3(.70, .76, .86), min(tal, 1.)) : vec3(1. + .10 * min(-tal, 1.)); // Täler liegen im blauen Halbschatten, Grate fangen Licht
+      licht = mix(-.55, licht, imLicht(weg, n));
       landfarbe = licht < 0. ? mix(landfarbe, landfarbe * vec3(.3, .4, .62), -licht) : landfarbe * (1. + licht);
       landfarbe = mix(landfarbe, vec3(1), heller * .3 * (1. - gedimmt));
       if (platte == 0.) landfarbe = luftbild > 0. ? landfarbe * mix(vec3(1), vec3(.5, .55, .62), gedimmt) : mix(landfarbe, vec3(.93, .94, .925), .6 * gedimmt);
@@ -371,21 +379,21 @@ async function baueRaum() {
 
   /* ---------- Bahnhöfe als Punkte ---------- */
   const punkte = programm(GLSL_HOEHE + `
-    layout(location = 0) in vec3 s; uniform mat4 sicht; uniform vec3 auge; uniform float r0, rand, brennweite, abstand, dpr, erhaben, luftbild; out float innenteil;
+    layout(location = 0) in vec3 s; uniform mat4 sicht; uniform vec3 auge; uniform float r0, rand, brennweite, abstand, dpr, erhaben, luftbild; out float innenteil; flat out float gross;
     void main() {
       vec3 weg = vec3(s.xy - kamera, hoehe(s.xy) * hoch + erhaben - bodenhoehe);
       gl_Position = sicht * vec4(weg, 1);
-      float r = r0 * s.z * min(abstand / gl_Position.w, 1.6), R = r + rand;
+      float r = r0 * s.z * min(abstand / gl_Position.w, 1.6), R = r + max(rand, step(1.5, s.z));
       vec4 vorn = sicht * vec4(weg + normalize(auge - weg) * 5. * R * gl_Position.w / brennweite, 1); // etwas vor dem Boden, sonst steckt der halbe Punkt im Hang
       gl_Position.z = vorn.z / vorn.w * gl_Position.w;
       if (abstand / gl_Position.w < .22) { gl_Position = vec4(2, 2, 2, 1); return; } // am Horizont wären sie nur noch Gewimmel
-      gl_PointSize = 2. * R * dpr + 1.; innenteil = r > 2. || luftbild > 0. ? r / (R + .5 / dpr) : 0.;
+      gl_PointSize = 2. * R * dpr + 1.; gross = step(1.5, s.z); innenteil = r > 2. || gross + luftbild > 0. ? r / (R + .5 / dpr) : 0.;
     }`, `#version 300 es
-    precision highp float; in float innenteil; uniform float deckung; out vec4 aus;
+    precision highp float; in float innenteil; flat in float gross; uniform float deckung, blass; out vec4 aus;
     void main() {
       float d = length(gl_PointCoord * 2. - 1.), w = fwidth(d);
       float a = 1. - smoothstep(1. - w, 1., d); if (a * deckung < .01) discard;
-      aus = vec4(mix(vec3(1), vec3(${TINTE.match(/\w\w/g).map(h => (parseInt(h, 16) / 255).toFixed(3))}), innenteil > 0. ? smoothstep(innenteil - w, innenteil + w, d) : 1.), a * deckung);
+      aus = vec4(mix(vec3(1), vec3(${TINTE.match(/\w\w/g).map(h => (parseInt(h, 16) / 255).toFixed(3))}), innenteil > 0. ? smoothstep(innenteil - w, innenteil + w, d) : 1.), a * deckung * max(gross, blass));
     }`);
   const punktfelder = new Map();
   function zeichnePunkte(werte) {
@@ -395,13 +403,13 @@ async function baueRaum() {
       if (!punktfelder.has(l.id)) {
         const feld = gl.createVertexArray();
         gl.bindVertexArray(feld); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-        gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(d.s.flatMap((s, i) => [s[2], s[3], punktgroesse(d, i)])), gl.STATIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(d.s.map((s, i) => [s[2], s[3], punktgroesse(d, i)]).reverse().flat()), gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
         punktfelder.set(l.id, feld);
       }
       const r0 = grundgroesse(d);
       gl.bindVertexArray(punktfelder.get(l.id));
-      punkte.benutze({ ...werte, r0, luftbild: +!!satellit, rand: klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), deckung: d.alpha * fokus * raum.blende * (fahrt ? klemme((werte.abstand - 2500) / 2500, 0, 1) : 1), erhaben: raum.hebung(l) });
+      punkte.benutze({ ...werte, r0, luftbild: +!!satellit, blass: punktdeckung(r0), rand: klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), deckung: d.alpha * fokus * raum.blende * (fahrt ? klemme((werte.abstand - 2500) / 2500, 0, 1) : 1), erhaben: raum.hebung(l) });
       gl.drawArrays(gl.POINTS, 0, n);
     }
     gl.disable(gl.BLEND); gl.depthMask(true);
