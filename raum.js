@@ -481,7 +481,7 @@ async function baueRaum() {
     nahNeu() { nahAn = 0; }, // Gelände in der Nähe neu berechnen, weil Gleise dazugekommen oder weggefallen sind
     hoehe: (x, y) => (nahAn && umgebung.nahHoehe(x, y) || gelaende(x, y)) * raum.ueberhoehung,
     wildnis, ladeHoehen, umgebung,
-    hebung: l => hebung(l) * brennweite() / kam.k,
+    hebung: l => hebung(l) * Math.max(raum.blende, 0.02) * brennweite() / kam.k, // nie ganz flach, sonst flimmert die Platte mit dem Boden
     groesse() { flach = null; flaeche.width = W * dpr; flaeche.height = H * dpr; },
     zeichne() {
       pflegeHoehen(); pflegeFlach(); pflegeBoden(); pflegePlatten();
@@ -529,7 +529,7 @@ async function baueRaum() {
       land.benutze({ platte: 0, heller: 0 });
       gelaendeRinge();
       for (const [l, m] of platten) {
-        const hoch = hebung(l) * Math.max(raum.blende, 0.02); // nie ganz flach, sonst flimmert sie mit dem Boden
+        const hoch = raum.hebung(l) / D;
         if (hoch < 1e-5) continue;
         wand.benutze({ ...alles, platte: hoch * D, feinstes: s0, farbe: l.farbe.map(v => v / 255) });
         gl.bindVertexArray(m.feld); gl.drawArrays(gl.TRIANGLES, 0, m.ecken);

@@ -201,9 +201,10 @@ function landGeladen(id, d) { // wird von data/<Land>.js aufgerufen
   if (offen) wecke();
 }
 const bestellt = new Set();
+const FASSUNG = document.currentScript.src.match(/\?.*/)?.[0] ?? ''; // hängt tools/veroeffentlichen.mjs an, damit kein Browser alte und neue Dateien mischt
 const ladeSkript = src => new Promise((gut, schlecht) => {
   const s = document.createElement('script');
-  s.src = src; s.onload = gut;
+  s.src = src + FASSUNG; s.onload = gut;
   s.onerror = () => { s.remove(); schlecht(new Error(src + ' fehlt')); };
   document.head.append(s);
 });
