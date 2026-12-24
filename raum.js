@@ -12,7 +12,7 @@ function hoeheGeladen(name, bild) { // wird von data/hoehe/*.js aufgerufen; das 
     const d = k.getImageData(0, 0, b.width, b.height).data, n = b.width * b.height / 2, h = new Float32Array(n);
     for (let i = 0; i < n; i++) h[i] = (d[i * 4] + d[(i + n) * 4] * 256) * HOEHE.stufe / 10;
     hoehenKacheln.set(name, h);
-    const [tx, ty] = name.split('_'); kachelNr.set(tx * 1000 + +ty, h);
+    if (!raum || kam.k > 0.1) { const [tx, ty] = name.split('_'); kachelNr.set(tx * 1000 + +ty, h); } // sonst lässt pflegeHoehen die Berge aus dem Boden wachsen
     wecke();
   };
   b.src = 'data:image/png;base64,' + bild;
@@ -56,6 +56,10 @@ const wald = (x, y) => 0.6 * rausch(x / 420, y / 420) + 0.28 * rausch(x / 130, y
 const GLSL_RAUSCHEN = `
 float streu(ivec2 p) { uint h = uint(p.x) * 73856093u ^ uint(p.y) * 19349663u; h = (h ^ h >> 13u) * 1274126177u; return float((h ^ h >> 16u) & 65535u) / 65535.; }
 float rausch(vec2 p) { vec2 i = floor(p), a = p - i, u = a * a * (3. - 2. * a); ivec2 k = ivec2(i); return mix(mix(streu(k), streu(k + ivec2(1, 0)), u.x), mix(streu(k + ivec2(0, 1)), streu(k + 1), u.x), u.y); }
+vec3 rauschG(vec2 p) { // rausch und seine Steigung
+  vec2 i = floor(p), a = p - i, u = a * a * (3. - 2. * a), d = 6. * a * (1. - a); ivec2 k = ivec2(i); float A = streu(k), B = streu(k + ivec2(1, 0)), C = streu(k + ivec2(0, 1)), m = A - B - C + streu(k + 1);
+  return vec3(A + (B - A) * u.x + (C - A) * u.y + m * u.x * u.y, d * (vec2(B - A, C - A) + m * u.yx));
+}
 float wald(vec2 p) { return .6 * rausch(p / 420.) + .28 * rausch(p / 130.) + .12 * rausch(p / 45.); }
 `;
 const GLSL_SCHATTEN = `
@@ -95,7 +99,7 @@ async function baueRaum() {
     } };
   }
   // Jede Textur hat ihren festen Platz, dann muss vor dem Zeichnen nichts neu gebunden werden.
-  const PLATZ = { grob: 0, fenster: 1, maske: 2, boden0: 4, boden1: 5, boden2: 6, meer: 7, schatten: 8, nahfeld: 9, bilder: 10, leer: 11 };
+  const PLATZ = { grob: 0, fenster: 1, maske: 2, boden3: 3, boden0: 4, boden1: 5, boden2: 6, meer: 7, schatten: 8, nahfeld: 9, bilder: 10, leer: 11, flachbild: 12 };
   function textur(name, filter = gl.LINEAR, rand = gl.CLAMP_TO_EDGE) {
     const t = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + PLATZ[name]); gl.bindTexture(gl.TEXTURE_2D, t);
@@ -145,6 +149,20 @@ async function baueRaum() {
     const namen = new Set(punkte.flatMap(([x, y]) => [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([i, j]) => `${Math.floor((x / 100 + i * 9) / N)}_${Math.floor((y / 100 + j * 9) / N)}`)).filter(n => gibt.has(n) && !hoehenKacheln.has(n)));
     await Promise.all([...namen].map(n => gibt.has('!' + n) ? null : holeKachel(n)));
     for (const ende = performance.now() + 20000; [...namen].some(n => !hoehenKacheln.has(n)) && performance.now() < ende;) await new Promise(r => setTimeout(r, 20));
+    for (const w of wachsend) w.seit = -1e9; // die Strecke braucht die fertigen Höhen
+    lasseWachsen();
+    for (const [n, h] of hoehenKacheln) { const [tx, ty] = n.split('_'); kachelNr.set(tx * 1000 + +ty, h); }
+    letzteNr = NaN;
+  }
+  const wachsend = new Set(); // Kacheln, die von der groben zur genauen Höhe übergehen, damit Berge nicht aufspringen
+  const schreibeFenster = (tx, ty, h) => { waehle('fenster'); gl.texSubImage2D(gl.TEXTURE_2D, 0, (tx & 7) * N, (ty & 7) * N, N, N, gl.RED, gl.FLOAT, h); };
+  function lasseWachsen() {
+    for (const w of wachsend) {
+      const t = klemme((performance.now() - w.seit) / 800, 0, 1), u = t * t * (3 - 2 * t), h = w.jetzt;
+      for (let i = 0; i < h.length; i++) h[i] = w.grob[i] + (w.ziel[i] - w.grob[i]) * u;
+      if (plaetze[(w.tx & 7) + (w.ty & 7) * 8] === `${w.tx}_${w.ty}+`) schreibeFenster(w.tx, w.ty, h);
+      if (t === 1) wachsend.delete(w); else neuZeichnen = true;
+    }
   }
   function pflegeHoehen() {
     const nah = kam.k > 0.006;
@@ -161,11 +179,12 @@ async function baueRaum() {
       const soll = name + (da ? '+' : '');
       if (plaetze[platz] === soll) continue;
       if (++anzahl > 6) { neuZeichnen = true; break; }
-      const h = da ?? (gibt.has(name) ? Float32Array.from(leer, (_, i) => grobeHoehe((tx * N + i % N) * 100, (ty * N + (i / N | 0)) * 100)) : leer);
-      waehle('fenster');
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, (tx & 7) * N, (ty & 7) * N, N, N, gl.RED, gl.FLOAT, h);
+      const nr = tx * 1000 + ty, grob = () => Float32Array.from(leer, (_, i) => grobeHoehe((tx * N + i % N) * 100, (ty * N + (i / N | 0)) * 100));
+      if (da && !kachelNr.has(nr)) { const g = grob(), jetzt = g.slice(); kachelNr.set(nr, jetzt); letzteNr = NaN; wachsend.add({ tx, ty, grob: g, ziel: da, jetzt, seit: performance.now() }); }
+      schreibeFenster(tx, ty, da ? kachelNr.get(nr) : gibt.has(name) ? grob() : leer);
       plaetze[platz] = soll;
     }
+    lasseWachsen();
   }
 
   /* ---------- Boden: malt die 2D-Karte in drei Schärfen ---------- */
@@ -177,7 +196,10 @@ async function baueRaum() {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     return { c, k: c.getContext('2d'), t, name: 'boden' + i, rand: [0, 0, 0, 0], schluessel: '' };
   });
-  let stand = '', ruhtSeit = 0, wecker = 0, gemalt = 0;
+  const vorher = { t: textur('boden3', gl.LINEAR_MIPMAP_LINEAR), rand: [0, 0, 0, 0], seit: 0, dauer: 1 }; // das vorige Bild 0: Das neue blendet darüber ein
+  if (schaerfe) gl.texParameterf(gl.TEXTURE_2D, schaerfe.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  let meerDa = null, stand = '', ruhtSeit = 0, wecker = 0, gemalt = 0;
   const luftbild = () => satellit && !(fahrt && brennweite() / kam.k < 2500); // dicht am Zug wären die Aufnahmen (10 m je Bildpunkt) nur noch Matsch
   function male(b, x0, y0, einheiten, laenderDa, strecke) { // einheiten je Bildpunkt; Wasser bleibt durchsichtig
     const k = b.k, B = b.c.width, h = b.c.height, stift = einheiten * B / 2048, bereich = { x0, y0, x1: x0 + B * einheiten, y1: y0 + h * einheiten, k: 1 / einheiten };
@@ -198,6 +220,10 @@ async function baueRaum() {
     k.fill(pfad(umland, bereich), 'evenodd'); if (stift < 200) k.stroke(pfad(umland, bereich));
     for (const l of sichtbare) { k.fillStyle = k.strokeStyle = rgb(l.farbe); if (stift < 200 && !laenderDa.includes(l)) k.stroke(pfad(l.geo, bereich)); }
     for (const l of sichtbare) { k.fillStyle = rgb(l.farbe); k.fill(pfad(form(l), bereich), 'evenodd'); }
+    // Die großen Formen beleuchtet der Shader. Dicht am Boden steht seine Sonne woanders, dann tritt die feine Zeichnung zurück.
+    if (b === boeden[0] && feinAb(bereich.k)) ladeFeines(bereich);
+    schattiereFein(k, bereich, feinAb(bereich.k) * 0.8 * klemme((brennweite() / kam.k - 3000) / 6000, 0, 1));
+    zeichneFluesse(k, bereich.k, bereich);
     k.lineWidth = 1.6 * stift;
     for (const l of sichtbare) { k.strokeStyle = rgb(l.farbe.map(v => v * 0.62)); k.stroke(pfad(form(l), bereich)); }
     k.globalCompositeOperation = 'destination-out'; k.fill(pfad(seen, bereich), 'evenodd'); k.globalCompositeOperation = 'source-over';
@@ -209,6 +235,10 @@ async function baueRaum() {
       k.strokeStyle = '#fff'; k.lineWidth = 7 * stift; k.stroke(); k.strokeStyle = '#e2231a'; k.lineWidth = 4 * stift; k.stroke();
     }
     bauzeit = 0;
+    if (b === boeden[0]) {
+      [b.t, vorher.t] = [vorher.t, b.t]; Object.assign(vorher, { rand: b.rand, seit: performance.now(), dauer: B > 2048 ? 300 : 140 });
+      waehle('boden3'); gl.bindTexture(gl.TEXTURE_2D, vorher.t); waehle('boden0'); gl.bindTexture(gl.TEXTURE_2D, b.t);
+    }
     waehle(b.name);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, b.c);
@@ -216,16 +246,27 @@ async function baueRaum() {
     gl.generateMipmap(gl.TEXTURE_2D);
     b.rand = [x0, y0, x0 + B * einheiten, y0 + h * einheiten];
   }
+  const flachgrund = document.createElement('canvas');
+  let flach = null; // die 2D-Karte als Bodenbild für das Umschalten, siehe maleFlachbild
+  function pflegeFlach() {
+    if (raum.lauf === 1) { flach = null; return; }
+    const art = [satellit?.stand, feinStand, fluesse.length, offen, !fokus || fokus === 1, naheLaender().length].join(), dauert = flach && performance.now() - flach.seit < 200;
+    if (dauert || flach?.art === art && (fahrt || Math.abs(Math.log(kam.k / flach.k)) < 0.4 && Math.hypot(kam.x - flach.x, kam.y - flach.y) * kam.k < 0.2 * Math.min(W, H))) return;
+    flach = { ...maleFlachbild(flachgrund), art, seit: performance.now() };
+    waehle('flachbild'); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, flachgrund); gl.generateMipmap(gl.TEXTURE_2D);
+  }
   function pflegeBoden() {
     const da = laender.filter(l => geladen[l.id]?.alpha > 0), breite = 1.5 * Math.max(W, H) / kam.k, fern = fahrt?.abstand > 3000 ? '+' : ''; // von weit weg ist die Strecke als rote Linie zu sehen
-    const art = luftbild() ? 'Luftbild' : 'gemalt', neueKacheln = b => b.fehlt && b.stand !== satellit?.stand;
+    if (meerDa !== meerbild) { waehle('meer'); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, meerDa = meerbild); }
+    const art = luftbild() ? 'Luftbild' : 'gemalt' + fluesse.length, neueKacheln = b => b.fehlt && b.stand !== satellit?.stand;
     if (boeden[2].schluessel !== art || neueKacheln(boeden[2])) { male(boeden[2], MEERBOX[0], MEERBOX[1], MEERBOX[2] / 2048, []); boeden[2].schluessel = art; }
     // Mit geladenen Gleisen dauert das große Bild zu lange für flüssiges Zoomen und Fahren: erst schärfen, wenn die Karte steht.
     const jetztStand = [kam.x, kam.y, kam.k, kam.r].join();
     if (stand !== jetztStand) { stand = jetztStand; ruhtSeit = performance.now(); clearTimeout(wecker); wecker = setTimeout(() => { neuZeichnen = true; wecke(); }, 260); }
-    const fein = !da.length || performance.now() - ruhtSeit > 250;
+    const fein = !da.length || performance.now() - ruhtSeit > 250 && raum.lauf === 1;
+    if (fein && !fahrt && feinAb(kam.k * dpr)) { const r = Math.hypot(W, H) / 2 / kam.k; ladeFeines({ x0: kam.x - r, y0: kam.y - r, x1: kam.x + r, y1: kam.y + r }); } // 2D braucht sie schon, wenn man zurückschaltet
     for (const [i, mal] of [[0, 1], [1, 6]]) {
-      const b = boeden[i], stufe = Math.round(Math.log(Math.max(breite * mal, [6000, 40000][i])) / Math.log(1.6)), g = 1.6 ** stufe, schluessel = art + stufe + fern + da.map(l => l.id).join();
+      const b = boeden[i], stufe = Math.round(Math.log(Math.max(breite * mal, [6000, 40000][i])) / Math.log(1.6)), g = 1.6 ** stufe, schluessel = art + stufe + fern + (luftbild() ? '' : feinStand) + da.map(l => l.id).join();
       if (i && g > 700000) { b.rand = [0, 0, 0, 0]; b.schluessel = ''; continue; }
       // Die Kamera schaut nach vorn: Der Ausschnitt liegt etwas in Blickrichtung.
       const vor = 0.16 * g * Math.sin(kipp), x = kam.x - Math.sin(kam.r) * vor, y = kam.y - Math.cos(kam.r) * vor;
@@ -269,7 +310,7 @@ async function baueRaum() {
       platten.set(l, Object.assign(m, { form, ecken: wand.length / 5, rand: [g[0], g[1], 1 / (g[2] - g[0]), 1 / (g[3] - g[1])] }));
     }
   }
-  textur('meer'); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, meerbild);
+  textur('meer'); textur('flachbild', gl.LINEAR_MIPMAP_LINEAR);
 
   /* ---------- Gelände: ineinanderliegende Gitter, außen immer gröber ---------- */
   const ZELLEN = 128;
@@ -293,7 +334,7 @@ async function baueRaum() {
       gl_Position = sicht * vec4(weg, 1);
     }`, GLSL_HOEHE.replace('precision highp sampler2D;', 'precision highp sampler2D; precision highp int;') + GLSL_DUNST + GLSL_SCHATTEN + GLSL_RAUSCHEN + `
     in vec2 ort; in vec3 weg; out vec4 aus;
-    uniform sampler2D boden0, boden1, boden2, meer; uniform vec4 bodenRand0, bodenRand1, bodenRand2, loch, meerRand;
+    uniform sampler2D boden0, boden1, boden2, boden3, meer, flachbild; uniform vec4 bodenRand0, bodenRand1, bodenRand2, bodenRand3, loch, meerRand, flachAchse; uniform vec3 flachOrt; uniform float frisch, flach;
     uniform sampler2D maske; uniform vec4 maskenRand; uniform float platte, heller;
     uniform float schritt, relief, blende, gedimmt, zeit, naehe, luftbild; uniform vec3 auge; uniform vec4 portal[4]; uniform float portalHoehe[4];
     vec3 landschaft(vec2 p, float h, float steil, float stadt, float fern) { // Wiesen, Felder, Wald, Fels: aus dem Ort errechnet
@@ -307,8 +348,9 @@ async function baueRaum() {
       f = mix(f, acker, smoothstep(.40, .47, gross) * smoothstep(.12, .07, steil) * smoothstep(85., 65., h) * smoothstep(.25, .1, stadt));
       float grenze = 200. + p.y * .0004;
       f = mix(f, vec3(.60, .64, .42), smoothstep(grenze - 40., grenze + 20., h));
+      f = mix(f, vec3(.66, .64, .60) * (.85 + .3 * rausch(p / 11.)), smoothstep(grenze + 5., grenze + 45., h + 40. * (rausch(p / 60.) - .5)) * .8); // Geröll über den Almen
       f = mix(f, mix(vec3(.17, .32, .16), vec3(.29, .43, .20), rausch(p / 17.)), smoothstep(.515, .54, wald(p) + steil * .25 - stadt * .6) * smoothstep(grenze + 12., grenze - 12., h) * smoothstep(.95, .7, steil));
-      f = mix(f, vec3(.62, .60, .56) * (.8 + .35 * rausch(p / vec2(14., 9.))), smoothstep(.34, .56, steil + .22 * (rausch(p / 31.) - .5) + .12 * (rausch(p / 8.) - .5)));
+      f = mix(f, vec3(.62, .60, .56) * (.8 + .35 * rausch(p / vec2(14., 9.))), smoothstep(.40, .50, steil + .22 * (rausch(p / 31.) - .5) + .12 * (rausch(p / 8.) - .5)));
       float ort = smoothstep(.12, .5, stadt);
       f = mix(f, mix(vec3(.55, .68, .36), vec3(.72, .73, .58), rausch(p / 26.)), ort * .75);
       vec2 g = abs(fract(p / 85.3333 + .5) - .5) * 85.3333; float weg = min(g.x, g.y), k = fwidth(p.x) + fwidth(p.y); // Straßen zwischen den Häuserreihen, siehe bepflanze
@@ -329,15 +371,24 @@ async function baueRaum() {
       if (deckt < .02) discard;
       vec4 f = innen(ort, bodenRand2, 1.) > 0. ? aus1(boden2, bodenRand2, dx, dy) : vec4(0);
       float a = innen(ort, bodenRand1, (bodenRand1.z - bodenRand1.x) * .04 + 1.); if (a > 0.) f = mix(f, aus1(boden1, bodenRand1, dx, dy), a);
-      a = innen(ort, bodenRand0, (bodenRand0.z - bodenRand0.x) * .04 + 1.); if (a > 0.) f = mix(f, aus1(boden0, bodenRand0, dx, dy), a);
+      if (frisch < 1.) { a = innen(ort, bodenRand3, (bodenRand3.z - bodenRand3.x) * .04 + 1.); if (a > 0.) f = mix(f, aus1(boden3, bodenRand3, dx, dy), a); }
+      a = innen(ort, bodenRand0, (bodenRand0.z - bodenRand0.x) * .04 + 1.) * frisch; if (a > 0.) f = mix(f, aus1(boden0, bodenRand0, dx, dy), a);
       vec3 wasser = textureLod(meer, (ort - meerRand.xy) / meerRand.zw, 0.).rgb;
-      vec3 landfarbe = f.a > .01 ? f.rgb / f.a : vec3(0);
+      vec3 landfarbe = f.a > .01 ? f.rgb / f.a : vec3(0); mat2 dreh = mat2(.8, .6, -.6, .8);
       // Neigung aus vier Nachbarhöhen, Licht von Nordwesten wie auf Reliefkarten
       float nah = nahAn * innen(ort, nahRand, 250.), e = mix(clamp(max(length(dx), length(dy)), 60., 2500.), 7., nah), h = hoehe(ort), fern = length(weg - auge);
       vec2 hang = vec2(hoehe(ort + vec2(e, 0)) - hoehe(ort - vec2(e, 0)), hoehe(ort + vec2(0, e)) - hoehe(ort - vec2(0, e))) / (2. * e);
-      float steil = length(hang); vec3 n = normalize(vec3(-hang * relief, 1));
+      float steil = length(hang), pixel = max(length(dx), length(dy));
+      if (luftbild == 0.) for (float l = 160.; l > 15.; l *= .36, dreh = dreh * dreh) { // Grate und Rinnen, feiner als die Höhendaten: je steiler, desto schroffer
+        vec3 r = rauschG(dreh * ort / l + l); hang -= sign(r.x - .5) * (r.yz * dreh) * steil * .55 * smoothstep(l * .3, l * .08, pixel);
+      }
+      vec3 n = normalize(vec3(-hang * relief, 1));
       if (naehe > 0.) { float hell = dot(landfarbe, vec3(.3, .5, .2)); landfarbe = mix(landfarbe, landschaft(ort, h, steil, nah > 0. ? nahwert(ort).g * nah : 0., fern), naehe * mix(.35, .82, smoothstep(.45, .66, hell))); }
-      landfarbe = mix(landfarbe, vec3(.965, .98, 1), smoothstep(210., 290., h + 40. * n.z - 30. - naehe * (steil * 190. - 45. + 60. * rausch(ort / 40.))) * .92 * (1. - luftbild));
+      if (luftbild == 0.) {
+        float zufall = rausch(ort / 47.) + .5 * rausch(ort / 13.) - .75;
+        landfarbe = mix(landfarbe, vec3(.66, .64, .62), smoothstep(.34, .6, steil + .25 * zufall) * smoothstep(90., 170., h) * .6 * (1. - naehe) * blende); // Fels
+        landfarbe = mix(landfarbe, vec3(.965, .98, 1), smoothstep(-1., 1., (h + 50. * (n.z - .8) - 262. - steil * mix(10., 90., naehe) + zufall * 34.) / mix(26., 9., naehe)) * .94 * blende); // Schnee, mit klarem Rand
+      }
       float hell0 = dot(n, sonne) - sonne.z, licht = (hell0 < 0. ? -.62 * (1. - exp(hell0 * 1.7)) : .3 * (1. - exp(-hell0 * 3.2))) * blende; // läuft weich aus, sonst wären ganze Schattenhänge eine einzige Fläche
       float w0 = e * 5., tal = ((hoehe(ort + vec2(w0, w0)) + hoehe(ort - vec2(w0, w0)) + hoehe(ort + vec2(w0, -w0)) + hoehe(ort + vec2(-w0, w0))) * .25 - h) * relief / w0 * 2.4 * blende;
       landfarbe *= tal > 0. ? mix(vec3(1), vec3(.70, .76, .86), min(tal, 1.)) : vec3(1. + .10 * min(-tal, 1.)); // Täler liegen im blauen Halbschatten, Grate fangen Licht
@@ -351,6 +402,10 @@ async function baueRaum() {
       wasser += glanz * .3 * blende * smoothstep(9000., 1500., length(weg - auge));
       vec3 farbe = mix(wasser, landfarbe, f.a);
       farbe = mix(himmelUnten, farbe, mix(1., innen(ort, vec4(meerRand.xy, meerRand.xy + meerRand.zw), 160000.), blende)); // der Rand der Welt löst sich in Dunst auf
+      if (flach > 0.) { // beim Umschalten geht alles in die fertige 2D-Karte über
+        vec2 q = ort - flachOrt.xy, u = mat2(flachAchse.x, flachAchse.y, -flachAchse.y, flachAchse.x) * q, r = flachAchse.zw - abs(u);
+        farbe = mix(farbe, texture(flachbild, u / flachAchse.zw * .5 + .5).rgb, flach * clamp(min(r.x, r.y) / flachOrt.z, 0., 1.));
+      }
       aus = vec4(imDunst(farbe, weg - auge), deckt);
     }`);
   const wand = programm(GLSL_HOEHE + `
@@ -379,7 +434,7 @@ async function baueRaum() {
 
   /* ---------- Bahnhöfe als Punkte ---------- */
   const punkte = programm(GLSL_HOEHE + `
-    layout(location = 0) in vec3 s; uniform mat4 sicht; uniform vec3 auge; uniform float r0, rand, brennweite, abstand, dpr, erhaben, luftbild; out float innenteil; flat out float gross;
+    layout(location = 0) in vec3 s; uniform mat4 sicht; uniform vec3 auge; uniform float r0, rand, brennweite, abstand, dpr, erhaben, luftbild; out float innenteil; flat out float gross, hell;
     void main() {
       vec3 weg = vec3(s.xy - kamera, hoehe(s.xy) * hoch + erhaben - bodenhoehe);
       gl_Position = sicht * vec4(weg, 1);
@@ -387,13 +442,13 @@ async function baueRaum() {
       vec4 vorn = sicht * vec4(weg + normalize(auge - weg) * 5. * R * gl_Position.w / brennweite, 1); // etwas vor dem Boden, sonst steckt der halbe Punkt im Hang
       gl_Position.z = vorn.z / vorn.w * gl_Position.w;
       if (abstand / gl_Position.w < .22) { gl_Position = vec4(2, 2, 2, 1); return; } // am Horizont wären sie nur noch Gewimmel
-      gl_PointSize = 2. * R * dpr + 1.; gross = step(1.5, s.z); innenteil = r > 2. || gross + luftbild > 0. ? r / (R + .5 / dpr) : 0.;
+      gl_PointSize = 2. * R * dpr + 1.; gross = step(1.5, s.z); innenteil = r / (R + .5 / dpr); hell = max(gross + luftbild, clamp((r / s.z - 1.5) * 2., 0., 1.)); // weiße Mitte wie in zeichneBahnhoefe
     }`, `#version 300 es
-    precision highp float; in float innenteil; flat in float gross; uniform float deckung, blass; out vec4 aus;
+    precision highp float; in float innenteil; flat in float gross, hell; uniform float deckung, blass; out vec4 aus;
     void main() {
       float d = length(gl_PointCoord * 2. - 1.), w = fwidth(d);
       float a = 1. - smoothstep(1. - w, 1., d); if (a * deckung < .01) discard;
-      aus = vec4(mix(vec3(1), vec3(${TINTE.match(/\w\w/g).map(h => (parseInt(h, 16) / 255).toFixed(3))}), innenteil > 0. ? smoothstep(innenteil - w, innenteil + w, d) : 1.), a * deckung * max(gross, blass));
+      aus = vec4(mix(vec3(1), vec3(${TINTE.match(/\w\w/g).map(h => (parseInt(h, 16) / 255).toFixed(3))}), max(smoothstep(innenteil - w, innenteil + w, d), 1. - hell)), a * deckung * max(gross, blass));
     }`);
   const punktfelder = new Map();
   function zeichnePunkte(werte) {
@@ -409,7 +464,7 @@ async function baueRaum() {
       }
       const r0 = grundgroesse(d);
       gl.bindVertexArray(punktfelder.get(l.id));
-      punkte.benutze({ ...werte, r0, luftbild: +!!satellit, blass: punktdeckung(r0), rand: klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), deckung: d.alpha * fokus * raum.blende * (fahrt ? klemme((werte.abstand - 2500) / 2500, 0, 1) : 1), erhaben: raum.hebung(l) });
+      punkte.benutze({ ...werte, r0, luftbild: +!!satellit, blass: punktdeckung(r0), rand: klemme(r0 * 0.35, satellit ? 0.6 : 0, 1.4), deckung: d.alpha * fokus * (fahrt ? klemme((werte.abstand - 2500) / 2500, 0, 1) : 1), erhaben: raum.hebung(l) });
       gl.drawArrays(gl.POINTS, 0, n);
     }
     gl.disable(gl.BLEND); gl.depthMask(true);
@@ -420,15 +475,16 @@ async function baueRaum() {
   const umgebung = baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE });
   const seltsam = [1e9, 1e9, 1, 0];
   const raum = {
-    blende: 0,
+    lauf: 0, // wie weit das Umschalten ist, gleichmäßig von 0 (2D) bis 1 (3D)
+    get blende() { const u = raum.lauf; return u * u * u * (u * (6 * u - 15) + 10); }, // dasselbe mit weichem Anfang und Ende
     get ueberhoehung() { return raum.blende * HOCH * Math.max(1, brennweite() / kam.k / 3000) ** 0.42; },
     nahNeu() { nahAn = 0; }, // Gelände in der Nähe neu berechnen, weil Gleise dazugekommen oder weggefallen sind
     hoehe: (x, y) => (nahAn && umgebung.nahHoehe(x, y) || gelaende(x, y)) * raum.ueberhoehung,
     wildnis, ladeHoehen, umgebung,
     hebung: l => hebung(l) * brennweite() / kam.k,
-    groesse() { flaeche.width = W * dpr; flaeche.height = H * dpr; },
+    groesse() { flach = null; flaeche.width = W * dpr; flaeche.height = H * dpr; },
     zeichne() {
-      pflegeHoehen(); pflegeBoden(); pflegePlatten();
+      pflegeHoehen(); pflegeFlach(); pflegeBoden(); pflegePlatten();
       zeit = performance.now() / 1000;
       const F = brennweite(), D = F / kam.k, nah = D < 5000, zug = fahrt?.zug ?? null;
       let nochmal = false;
@@ -452,11 +508,13 @@ async function baueRaum() {
       himmel.benutze({ ...luft, zeit, strahl: [W / 2 / F, H / 2 / F, 0, 0], neigung: [S, C], drehung: kam.r });
       gl.depthMask(false); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3); gl.depthMask(true);
 
-      const portale = zug?.portale ?? [];
-      land.benutze({ ...alles, relief: raum.ueberhoehung * (luftbild() ? 0.25 : 0.45), blende: raum.blende, naehe: luftbild() ? 0 : naehe, luftbild: +!!luftbild(),
+      const portale = zug?.portale ?? [], frisch = klemme((performance.now() - vorher.seit) / vorher.dauer, 0, 1);
+      if (frisch < 1) neuZeichnen = true;
+      land.benutze({ ...alles, relief: raum.ueberhoehung * (luftbild() ? 0.25 : 0.45), blende: raum.blende, naehe: luftbild() ? 0 : naehe * raum.blende, flach: flach ? 1 - raum.blende : 0, frisch,
+        flachOrt: flach ? [flach.x, flach.y, Math.max(flach.rand, 1) / flach.k] : [0, 0, 1], flachAchse: flach ? [Math.cos(flach.r), Math.sin(flach.r), flach.W / 2 / flach.k, flach.H / 2 / flach.k] : [1, 0, 1, 1], luftbild: +!!luftbild(),
         'portal[0]': [0, 1, 2, 3].flatMap(i => portale[i]?.slice(0, 4) ?? seltsam), 'portalHoehe[0]': [0, 1, 2, 3].map(i => portale[i]?.[4] ?? 0),
         gedimmt: fokus * einzeln * klemme((D - 3000) / 9000, 0, 1),
-        bodenRand0: boeden[0].rand, bodenRand1: boeden[1].rand, bodenRand2: boeden[2].rand, meerRand: MEERBOX });
+        bodenRand0: boeden[0].rand, bodenRand1: boeden[1].rand, bodenRand2: boeden[2].rand, bodenRand3: vorher.rand, meerRand: MEERBOX });
       const s0 = Math.max(4, 2 ** Math.round(Math.log2(D / 110)));
       const gelaendeRinge = () => {
         let loch = [0, 0, 0, 0];
@@ -471,7 +529,7 @@ async function baueRaum() {
       land.benutze({ platte: 0, heller: 0 });
       gelaendeRinge();
       for (const [l, m] of platten) {
-        const hoch = hebung(l) * raum.blende;
+        const hoch = hebung(l) * Math.max(raum.blende, 0.02); // nie ganz flach, sonst flimmert sie mit dem Boden
         if (hoch < 1e-5) continue;
         wand.benutze({ ...alles, platte: hoch * D, feinstes: s0, farbe: l.farbe.map(v => v / 255) });
         gl.bindVertexArray(m.feld); gl.drawArrays(gl.TRIANGLES, 0, m.ecken);

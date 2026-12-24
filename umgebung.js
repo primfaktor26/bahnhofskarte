@@ -181,7 +181,7 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
       float c = cos(art.y), s = sin(art.y), wuchs = reichweite > 0. ? smoothstep(reichweite, reichweite * .84, length(ort.xy + versatz.xy)) : 1.;
       if (ducken > 0.) { // was zwischen Kamera und Zug in die Sichtlinie ragt, schrumpft weg
         vec2 b = ort.xy + versatz.xy; float u = clamp(dot(b, auge.xy) / dot(auge.xy, auge.xy), 0., 1.), ragt = ort.z * hoch - bodenhoehe + ducken * abs(art.x) - auge.z * u;
-        wuchs *= mix(1., smoothstep(10., 24., length(b - auge.xy * u)), smoothstep(-5., 3., ragt));
+        float rest = mix(1., smoothstep(22., 24., length(b - auge.xy * u)), smoothstep(-2., 0., ragt)); wuchs *= rest * step(.5, rest); // ganz weg statt winzig, sonst steht ein Puppenhaus am Gleis
       }
       vec3 q = p * abs(art.x) * wuchs; lokal = p; teil = t; farbe = art.z;
       weg = vec3(ort.xy + versatz.xy + vec2(c * q.x - s * q.y, s * q.x + c * q.y), ort.z * hoch - bodenhoehe + q.z);
@@ -216,7 +216,7 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
     if (f.staedte.length) for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) { // Häuser
       const weg = n => 0.13 * (1 - n % 3); // jede dritte Reihe grenzt an eine Straße (landschaft in raum.js): etwas abrücken
       const g = streu(f.bx * 9 + i, f.by * 9 + j), x = (i + 0.2 + weg(i) + 0.6 * streu(f.bx * 9 + i, f.by * 9 + j + 5000)) * FELDG / 9, y = (j + 0.2 + weg(j) + 0.6 * g) * FELDG / 9, [h, ort, d, steil] = feld(x, y), wurf = streu(f.bx * 9 + i + 777, f.by * 9 + j);
-      if (h < 0.1 || steil > 0.16 || ort <= 0 || wurf > 0.25 + ort * 1.1 || d < 24 || wasserNah && imWasser(x0 + x, y0 + y)) continue;
+      if (h < 0.1 || h > baumgrenze(y0) || steil > 0.16 || ort <= 0 || wurf > 0.25 + ort * 1.1 || d < 24 || wasserNah && imWasser(x0 + x, y0 + y)) continue;
       const gross = f.staedte.some(o => o[3] && Math.hypot(o[0] - x0 - x, o[1] - y0 - y) < o[2] * 0.55), art = gross && g < 0.6 && d > 75 ? 'block' : 'haus';
       listen[art].push(x, y, h, art === 'block' ? 0.75 + 0.6 * wurf : 0.95 + 0.5 * wurf, (g - 0.5) * 0.24 + (wurf > 0.5 ? 1.57 : 0), streu(f.bx * 9 + i, f.by * 9 + j + 99));
       belegt.push([x, y]);

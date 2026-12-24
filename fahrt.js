@@ -204,7 +204,7 @@ function baueFahrt(strecke, von, nach) {
       f.zug.s = f.s;
       f.zug.zuege = [[f.s, GLEIS, 1], ...f.gegenzug !== null && f.gegenzug < strecke.laenge - 200 ? [[f.gegenzug, -GLEIS, -1]] : []];
       f.zug.portale = strecke.portale.map(p => [Math.abs(p[0] - f.s), p]).sort((p, q) => p[0] - q[0]).slice(0, 4).map(([, [s, r]]) => { const [x, y, z, hx, hy] = u.an(s); return [x, y, hx * r, hy * r, z * raum.ueberhoehung]; });
-      raum.blende = Math.min(1, raum.blende + dt / 1.3);
+      raum.lauf = Math.min(1, raum.lauf + dt / 1.7);
       f.richteKamera(dt);
       const von = f.anflug;
       if (!von) return;
