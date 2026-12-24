@@ -42,12 +42,13 @@ const MODELLE = {
 };
 const BILDER_ZEILEN = 8;
 
-let ganzeSeen, ganzesUmland;
 function imWasser(x, y, keinMeer = false) { // See oder Meer; ist ein Land geladen, zählt sein feiner Umriss
-  ganzeSeen ??= pfad(geometrie(EUROPA.seen, true), ALLES); ganzesUmland ??= pfad(geometrie(EUROPA.umland, true), ALLES);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const drin = p => ctx.isPointInPath(p, x, y, 'evenodd');
-  if (keinMeer || drin(ganzesUmland) || laender.some(({ id, umfang: u, ganz }) => x > u[0] && x < u[2] && y > u[1] && y < u[3] && drin(geladen[id] ? geladen[id].ganz ??= pfad(geladen[id].form, ALLES) : ganz))) return drin(ganzeSeen);
+  const drin = ({ linien }) => { // von Hand statt isPointInPath: Das ginge jedes Mal alle Umrisse Europas durch, hier zählen nur die rund um den Punkt
+    let innen = false;
+    for (const { p, x0, y0, x1, y1 } of linien) if (x > x0 && x < x1 && y > y0 && y < y1) for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (p[i + 1] > y !== p[j + 1] > y && x < p[i] + (p[j] - p[i]) * (y - p[i + 1]) / (p[j + 1] - p[i + 1])) innen = !innen;
+    return innen;
+  };
+  if (keinMeer || drin(umland) || laender.some(({ id, umfang: u, geo }) => x > u[0] && x < u[2] && y > u[1] && y < u[3] && drin(geladen[id]?.form ?? geo))) return drin(seen);
   return true;
 }
 

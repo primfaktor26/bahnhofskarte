@@ -124,17 +124,18 @@ const MEERE = [['Atlantischer Ozean', -197800, 13200, 11000], ['Europäisches No
 
 // Licht und Schatten der Berge (tools/relief-bauen.mjs). Ohne die Dateien bleibt die Karte flach.
 let relief = null;        // ganz Europa: [Bild, x, y, Breite, Höhe]
-const feines = new Map(); // die feine Zeichnung für die Nähe, Felder von 256 km: 'x_y' -> dasselbe und die Zeit, seit der es da ist; null, solange es lädt
-let feineFelder = new Set(), feinStand = 0; // welche es gibt; zählt hoch, wenn ein Feld dazukommt
+const feines = new Map(); // die feine Zeichnung für die Nähe, Felder von 256 km: 'x_y' -> dasselbe und die Zeiten, seit wann es da ist und wann es zuletzt gebraucht wurde; null, solange es lädt
+let feineFelder = new Set(), feinStand = 0; // welche es gibt; zählt hoch, wenn alle bestellten Felder da sind
 const FEIN = 25600;
-async function lichtbild(quelle) { // graues Bild -> warmes Licht und blauer Schatten zum Darüberlegen; Mittelgrau wird durchsichtig
+// graues Bild -> warmes Licht und blauer Schatten zum Darüberlegen; Mittelgrau wird durchsichtig. Je Grauwert die fertige Farbe (Deckkraft, Blau, Grün, Rot):
+const LICHTFARBEN = Uint32Array.from({ length: 256 }, (_, grau) => Math.max(0, Math.abs(grau - 128) - 2) * 2 * 2 ** 24 + (grau > 128 ? 0xe8fcff : 0x542622));
+async function lichtbild(quelle) {
   const b = new Image();
   b.src = quelle; await b.decode();
-  const k = vorlage(b.width, k => k.drawImage(b, 0, 0), b.height).getContext('2d'), d = k.getImageData(0, 0, b.width, b.height), p = d.data;
-  for (let i = 0; i < p.length; i += 4) {
-    const v = p[i] - 128, hell = v > 0;
-    p[i] = hell ? 255 : 34; p[i + 1] = hell ? 252 : 38; p[i + 2] = hell ? 232 : 84; p[i + 3] = Math.max(0, Math.abs(v) - 2) * 2;
-  }
+  const k = Object.assign(document.createElement('canvas'), { width: b.width, height: b.height }).getContext('2d', { willReadFrequently: true }); // sonst wartet jedes Auslesen auf die Grafikkarte: beim Umschalten sekundenlang
+  k.drawImage(b, 0, 0);
+  const d = k.getImageData(0, 0, b.width, b.height), p = new Uint32Array(d.data.buffer);
+  for (let i = 0; i < p.length; i++) p[i] = LICHTFARBEN[p[i] & 255];
   return createImageBitmap(d);
 }
 async function reliefGeladen(rahmen, licht, meer, felder) { // wird von data/relief.js aufgerufen
@@ -146,18 +147,26 @@ async function reliefGeladen(rahmen, licht, meer, felder) { // wird von data/rel
 }
 async function feinesRelief(name, licht) { // wird von data/relief/*.js aufgerufen
   const [x, y] = name.split('_');
-  feines.set(name, [await lichtbild(licht), x * FEIN, y * FEIN, FEIN, FEIN, performance.now()]); feinStand++;
+  const bild = await lichtbild(licht), jetzt = performance.now();
+  feines.set(name, [bild, x * FEIN, y * FEIN, FEIN, FEIN, jetzt, jetzt]);
+  feinesFertig();
+}
+function feinesFertig() { // 3D malt den Boden erst neu, wenn nichts mehr unterwegs ist, nicht für jedes Feld einzeln
+  if (![...feines.values()].includes(null)) feinStand++;
   neuZeichnen = true; wecke();
 }
 const feinAb = k => klemme((k - 0.006) / 0.004, 0, 1); // k = Bildpunkte je Einheit: von weitem wären es nur Krümel
 function ladeFeines(b) { // was der Ausschnitt b braucht
-  if (feines.size > 80) for (const [n, f] of feines) if (f && (f[1] > b.x1 || f[1] + FEIN < b.x0 || f[2] > b.y1 || f[2] + FEIN < b.y0)) feines.delete(n); // je Feld 1 MB
+  const jetzt = performance.now();
   for (let x = Math.floor(b.x0 / FEIN); x * FEIN < b.x1; x++) for (let y = Math.floor(b.y0 / FEIN); y * FEIN < b.y1; y++) {
     const name = `${x}_${y}`;
+    if (feines.get(name)) feines.get(name)[6] = jetzt;
     if (!feineFelder.has(name) || feines.has(name)) continue;
     feines.set(name, null);
-    ladeSkript(`data/relief/${name}.js`).catch(() => setTimeout(() => feines.delete(name), 10000)); // später noch einmal versuchen
+    ladeSkript(`data/relief/${name}.js`).catch(() => { feines.set(name, undefined); feinesFertig(); setTimeout(() => feines.delete(name), 10000); }); // später noch einmal versuchen
   }
+  // Je Feld 1 MB. Nur wegwerfen, was länger niemand wollte: Ein großer Bildschirm braucht mehr als 80, und der 3D-Boden fragt nach einem anderen Ausschnitt als die Karte. Sonst laden sie sich ewig gegenseitig neu.
+  if (feines.size > 80) for (const [n, f] of feines) if (f && jetzt - f[6] > 3000) feines.delete(n);
 }
 function schattiereFein(c, b, staerke) { // c rechnet gerade in Karteneinheiten
   if (staerke > 0) for (const f of feines.values()) if (f && f[1] < b.x1 && f[1] + FEIN > b.x0 && f[2] < b.y1 && f[2] + FEIN > b.y0) {
@@ -191,11 +200,13 @@ function zeichneSeen() {
 const geladen = {}; // je Land: Stationen, Schienen, feiner Umriss
 function landGeladen(id, d) { // wird von data/<Land>.js aufgerufen
   // Typischer Abstand zum nächsten Nachbarn (Stichprobe): danach richtet sich die Größe der Punkte.
-  const probe = d.s.filter((_, i) => i % Math.ceil(d.s.length / 100) === 0).map(a => {
+  const X = Float64Array.from(d.s, s => s[2]), Y = Float64Array.from(d.s, s => s[3]), probe = []; // zehnmal so schnell wie der Weg über d.s: Neue Länder kommen mitten in der Bewegung dazu
+  for (let i = 0; i < X.length; i += Math.ceil(X.length / 100)) {
     let nah = 1e18;
-    for (const b of d.s) { const q = (a[2] - b[2]) ** 2 + (a[3] - b[3]) ** 2; if (q < nah && a !== b) nah = q; }
-    return Math.sqrt(nah);
-  }).sort((a, b) => a - b);
+    for (let j = 0; j < X.length; j++) { const q = (X[i] - X[j]) ** 2 + (Y[i] - Y[j]) ** 2; if (q < nah && i !== j) nah = q; }
+    probe.push(Math.sqrt(nah));
+  }
+  probe.sort((a, b) => a - b);
   geladen[id] = { s: d.s, abstand: probe[probe.length >> 1] ?? 1e9, schienen: geometrie(d.r), form: geometrie(d.form, true), alpha: 0 };
   if (id === offen) zeigeStand();
   if (offen) wecke();
@@ -556,12 +567,14 @@ function zeichneLand(l, form, farbe, versatz) {
 }
 
 const naheLaender = () => fokus > 0 ? laender.filter(l => geladen[l.id]?.alpha > 0) : []; // Länder, deren Bahnhöfe gerade zu sehen sind
-function zeichneKarte() {
-  if (!raum) { zeichneFlach(); return; }
-  messeSicht(); raum.zeichne();
+let flachStand = ''; // was zeichneFlach während des Umschaltens zuletzt gemalt hat
+function zeichneKarte(dt) {
+  if (!raum) { flachStand = ''; zeichneFlach(); return; }
+  messeSicht(); raum.zeichne(dt);
   const deckt = klemme(raum.lauf / 0.15, 0, 1); // am Anfang und Ende des Umschaltens liegen beide Ansichten fast genau übereinander: weich überblenden
   $('raum').style.opacity = deckt;
-  if (deckt < 1) { const r = raum; raum = null; zeichneFlach(); raum = r; messeSicht(); }
+  const stand = [kam.x, kam.y, kam.k, kam.r, W, H, fokus, einzeln, geladen[offen]?.alpha, feinStand, satellit?.stand].join();
+  if (deckt < 1 && stand !== flachStand) { const r = raum; raum = null; zeichneFlach(); raum = r; messeSicht(); flachStand = stand; }
 }
 // Die 2D-Karte ohne Punkte und Namen auf der Leinwand c, bis zu 1,6-mal so groß wie der Bildschirm. raum.js legt sie beim Umschalten auf den Boden:
 // So geht die 3D-Landschaft samt Bergen fließend in genau das Bild über, das in 2D zu sehen ist.
@@ -668,14 +681,27 @@ function zeichneMeere(c) {
     const [x, y, f = 1] = aufSchirm(X, Y, 0), px = Math.min(gross * kam.k * f, 34);
     if (px < 8 || x < -200 || x > W + 200 || y < -50 || y > H + 50) continue;
     c.font = 'italic ' + schrift(px, 400);
-    name.split(' ').forEach((wort, i, w) => c.fillText(wort, x, y + (i - (w.length - 1) / 2) * px * 1.15));
+    name.split(' ').forEach((wort, i, w) => text(c, wort, x, y + (i - (w.length - 1) / 2) * px * 1.15));
   }
   c.letterSpacing = '0px';
 }
+const schriftzuege = new Map();
 function text(c, t, x, y, hof) {
-  if (satellit) { hof = '#0b1c30'; c.fillStyle = '#fff'; }
-  c.strokeStyle = hof; c.lineWidth = 3.5; c.lineJoin = 'round';
-  c.strokeText(t, x, y); c.fillText(t, x, y);
+  if (satellit && hof) { hof = '#0b1c30'; c.fillStyle = '#fff'; }
+  const schreibe = (k, x, y, rand) => { if (hof) { k.strokeStyle = hof; k.lineWidth = rand; k.lineJoin = 'round'; k.strokeText(t, x, y); } k.fillText(t, x, y); };
+  if (!raum || raum.steht || c.textAlign === 'left') { schreibe(c, x, y, 3.5); return; } // Bahnhofsnamen (linksbündig) haben eine feste Größe
+  // In 3D ändert jeder andere Name in jedem Bild seine Größe. Die Buchstaben immer neu zu zeichnen kostet auf einem 4K-Schirm mehr als die ganze Landschaft: einmal vorzeichnen, dann nur noch verschieben.
+  const px = +c.font.match(/[\d.]+(?=px)/)[0], gross = Math.ceil(px * dpr / 2) * 2, art = c.font.replace(/[\d.]+px/, gross + 'px'), name = [t, art, c.fillStyle, hof, dpr].join('|'), f = px / gross;
+  let zug = schriftzuege.get(name);
+  if (!zug) {
+    if (schriftzuege.size > 400) schriftzuege.clear();
+    zug = vorlage(Math.ceil(c.measureText(t).width / f + 0.6 * gross + 8 * dpr), k => {
+      k.font = art; k.letterSpacing = c.letterSpacing; k.fillStyle = c.fillStyle; k.textAlign = 'center'; k.textBaseline = 'middle';
+      schreibe(k, k.canvas.width / 2, gross, 3.5 * dpr);
+    }, 2 * gross);
+    schriftzuege.set(name, zug);
+  }
+  c.drawImage(zug, x - f * zug.width / 2, y - px, f * zug.width, 2 * px);
 }
 const nachGroesse = [...laender].sort((a, b) => b.platz[2] - a.platz[2]);
 function zeichneLandname(l, ctx, vergeben = []) { // vergeben: Rechtecke, in denen schon ein Name steht
@@ -724,12 +750,18 @@ function zeichneBahnhoefe(d, l, belegt, ctx) { // belegt: Rechtecke, in denen sc
   const deckung = d.alpha * fokus;
   if (!deckung) return;
   const hier = []; // [Index, x, y, Vergrößerung], wichtigste zuerst
-  const c = Math.cos(kam.r) * kam.k, s = Math.sin(kam.r) * kam.k, hub = raum?.hebung(l), eilig = raum && (zoomZiel || flug || schwung || gezogen >= 5 && finger.size);
+  const c = Math.cos(kam.r) * kam.k, s = Math.sin(kam.r) * kam.k, hub = raum?.hebung(l), eilig = raum && (raum.lauf < 1 || zoomZiel || flug || schwung || gezogen >= 5 && finger.size);
   for (let i = 0; i < n; i++) {
     if (eilig && hier.length === 110) break; // so viele kommen für Namen infrage; anklicken lässt sich ohnehin erst, wenn die Karte steht
     const X = d.s[i][2], Y = d.s[i][3], dx = X - kam.x, dy = Y - kam.y;
     let x = W / 2 + c * dx - s * dy, y = H / 2 + s * dx + c * dy, f = 1;
-    if (raum) { if (X < sicht.x0 || X > sicht.x1 || Y < sicht.y0 || Y > sicht.y1) continue; [x, y, f] = aufSchirm(X, Y, raum.hoehe(X, Y) + hub); }
+    if (raum) {
+      if (X < sicht.x0 || X > sicht.x1 || Y < sicht.y0 || Y > sicht.y1) continue;
+      [x, y, f] = aufSchirm(X, Y, boden); // erst grob, die Höhe kostet Zeit: Läge selbst ein Fünftausender dort nicht im Bild (oder zu weit weg für einen Namen), weiter
+      const rand = 20 + 500 * raum.ueberhoehung * kam.k * f;
+      if (x < -rand || x > W + rand || y < -rand || y > H + rand || eilig && f < 0.3) continue;
+      [x, y, f] = aufSchirm(X, Y, raum.hoehe(X, Y) + hub);
+    }
     if (x > -20 && x < W + 20 && y > -20 && y < H + 20) { hier.push([i, x, y, f]); sichtbar.push([d.s[i], x, y, i / n]); }
   }
   const r0 = grundgroesse(d);
@@ -825,9 +857,10 @@ function gleite(dt) { // Zoom und Drehung zum Ziel; danach ist zoomZiel wieder l
 }
 
 function raumWeg() { raum = null; kipp = boden = gier = 0; $('raum').hidden = true; neuZeichnen = true; wecke(); }
+const WECHSEL = 0.9; // Sekunden zwischen 2D und 3D
 function kippe(dt) { // Übergang zwischen 2D und 3D; meldet, ob sich noch etwas bewegt
   const vorher = [raum.blende, kipp, boden];
-  raum.lauf = ruhig.matches ? raumZiel : klemme(raum.lauf + Math.sign(raumZiel - raum.lauf) * dt / 1.7, 0, 1);
+  raum.lauf = ruhig.matches ? raumZiel : klemme(raum.lauf + Math.sign(raumZiel - raum.lauf) * dt / WECHSEL, 0, 1);
   const u = raum.lauf;
   kipp += (neigung * raum.blende - kipp) * (u < 1 ? 1 : 1 - Math.exp(-12 * dt));
   boden += (raum.hoehe(kam.x, kam.y) - boden) * (u < 1 ? 1 : 1 - Math.exp(-10 * dt));
@@ -835,19 +868,23 @@ function kippe(dt) { // Übergang zwischen 2D und 3D; meldet, ob sich noch etwas
   return raum.blende !== vorher[0] || Math.abs(kipp - vorher[1]) > 1e-4 || Math.abs(boden - vorher[2]) * kam.k > 0.05;
 }
 let raumZiel = 0, raumFertig = null;
+const ladeRaum = () => raumFertig ??= (typeof baueFahrt === 'function' ? Promise.resolve() : Promise.all(['raum.js', 'umgebung.js', 'fahrt.js'].map(ladeSkript))).then(() => baueRaum());
+// Am Rechner in einer ruhigen Minute vorbereiten, dann beginnt das Umschalten sofort. Am Handy erst bei Bedarf, das spart Datenvolumen und Speicher.
+const ladeRaumVorab = () => { if (laeuft) setTimeout(ladeRaumVorab, 500); else ladeRaum().catch(() => { raumFertig = null; }); };
+if (matchMedia('(pointer: fine)').matches) setTimeout(ladeRaumVorab, 1500);
 async function wechsleAnsicht() {
   if (fahrt) steigeAus();
-  const zeige = () => { $('ansicht').lastElementChild.textContent = raumZiel ? '2D' : '3D'; $('ansicht').ariaLabel = `Zur ${raumZiel ? '2D' : '3D'}-Ansicht wechseln`; };
+  const zeige = () => { $('ansicht').lastElementChild.textContent = raumZiel ? raum || da ? '2D' : '…' : '3D'; $('ansicht').ariaLabel = `Zur ${raumZiel ? '2D' : '3D'}-Ansicht wechseln`; };
+  let da = null;
   raumZiel = raumZiel ? 0 : 1;
   if (!raumZiel) gier = 0; // schon beim Kippen nach Norden drehen, nicht erst in 2D
   zeige();
   if (raumZiel) {
     let grund = 'Dein Browser kann die 3D-Ansicht leider nicht anzeigen.';
-    try { raumFertig ??= Promise.all(['raum.js', 'umgebung.js', 'fahrt.js'].map(ladeSkript)).then(() => baueRaum()); await raumFertig; } catch (e) { console.warn(e); raumFertig = null; grund = 'Die 3D-Ansicht konnte nicht geladen werden. Prüfe die Internetverbindung und versuche es noch einmal.'; }
-    const da = await raumFertig;
+    try { da = await ladeRaum(); } catch (e) { console.warn(e); raumFertig = null; grund = 'Die 3D-Ansicht konnte nicht geladen werden. Prüfe die Internetverbindung und versuche es noch einmal.'; }
     if (!da) { raumZiel = 0; zeige(); $('stand').textContent = grund; return; }
     if (!raumZiel) return; // inzwischen zurückgeschaltet
-    raum = da; raum.groesse();
+    raum = da; raum.groesse(); zeige();
     $('raum').hidden = false;
   }
   neuZeichnen = true;
@@ -929,7 +966,7 @@ function takt(t) {
   if (wellen.length || funkelt()) wach = true;
   if (!ruhig.matches) uhr = t / 1000;
 
-  if (karteBewegt) zeichneKarte();
+  if (karteBewegt) zeichneKarte(dt);
   zeichneOben();
   zeigeHinweis();
   if (wach || neuZeichnen) requestAnimationFrame(takt); else laeuft = false;

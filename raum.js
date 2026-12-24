@@ -80,23 +80,23 @@ async function baueRaum() {
   const klein = matchMedia('(pointer: coarse)').matches, SONNE = [-0.5, 0.46, 0.733]; // aus der Nähe steht die Sonne im Südwesten, auf der Karte im Nordwesten wie auf Reliefkarten
 
   /* ---------- Werkzeug ---------- */
-  function programm(vs, fs) {
-    const p = gl.createProgram();
-    for (const [art, quelle] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(art);
-      gl.shaderSource(s, quelle); gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error(gl.getShaderInfoLog(s));
-      gl.attachShader(p, s);
-    }
+  const nebenher = gl.getExtension('KHR_parallel_shader_compile'), programme = [];
+  function programm(vs, fs) { // übersetzt nebenher; brauchbar nach pruefeProgramme
+    const p = gl.createProgram(), felder = {}, teile = [vs, fs].map((quelle, i) => { const s = gl.createShader(i ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER); gl.shaderSource(s, quelle); gl.compileShader(s); gl.attachShader(p, s); return s; });
     gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(p));
-    const felder = {};
-    for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const u = gl.getActiveUniform(p, i); felder[u.name] = [gl.getUniformLocation(p, u.name), u.type]; }
+    programme.push([p, felder, teile]);
     const setzer = { [gl.FLOAT]: 'uniform1f', [gl.INT]: 'uniform1i', [gl.FLOAT_VEC2]: 'uniform2fv', [gl.FLOAT_VEC3]: 'uniform3fv', [gl.FLOAT_VEC4]: 'uniform4fv', [gl.SAMPLER_2D]: 'uniform1i', [gl.SAMPLER_2D_SHADOW]: 'uniform1i' };
     return { p, benutze: werte => {
       gl.useProgram(p);
       for (const [n, v] of Object.entries(werte)) { const f = felder[n]; if (!f) continue; if (f[1] === gl.FLOAT_MAT4) gl.uniformMatrix4fv(f[0], false, v); else if (f[1] === gl.FLOAT && v.length) gl.uniform1fv(f[0], v); else gl[setzer[f[1]]](f[0], v); }
     } };
+  }
+  async function pruefeProgramme() { // Jede Frage nach dem Ergebnis hielte die Seite an, bis es da ist: gut 2 Sekunden. Deshalb erst fragen, wenn alles fertig ist.
+    for (const [p, felder, teile] of programme) {
+      while (nebenher && !gl.isContextLost() && !gl.getProgramParameter(p, nebenher.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 15));
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(teile.map(s => gl.getShaderInfoLog(s)).join('') || gl.getProgramInfoLog(p));
+      for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const u = gl.getActiveUniform(p, i); felder[u.name] = [gl.getUniformLocation(p, u.name), u.type]; }
+    }
   }
   // Jede Textur hat ihren festen Platz, dann muss vor dem Zeichnen nichts neu gebunden werden.
   const PLATZ = { grob: 0, fenster: 1, maske: 2, boden3: 3, boden0: 4, boden1: 5, boden2: 6, meer: 7, schatten: 8, nahfeld: 9, bilder: 10, leer: 11, flachbild: 12 };
@@ -111,7 +111,7 @@ async function baueRaum() {
   const schaerfe = gl.getExtension('EXT_texture_filter_anisotropic');
 
   /* ---------- Höhen ---------- */
-  await ladeSkript('data/hoehe/europa.js');
+  if (!hoehenKacheln.has('europa')) await ladeSkript('data/hoehe/europa.js');
   while (!hoehenKacheln.has('europa')) await new Promise(r => setTimeout(r, 10));
   const [gx, gy, gs, gb, gh] = HOEHE.grob, uebersicht = hoehenKacheln.get('europa'), N = HOEHE.n, gibt = new Set(HOEHE.da);
   textur('grob');
@@ -125,6 +125,14 @@ async function baueRaum() {
     const u = klemme((x - gx) / gs, 0, gb - 1.001), v = klemme((y - gy) / gs, 0, gh - 1.001), i = u | 0, j = v | 0, a = u - i, b = v - j, o = j * gb + i;
     return (uebersicht[o] * (1 - a) + uebersicht[o + 1] * a) * (1 - b) + (uebersicht[o + gb] * (1 - a) + uebersicht[o + gb + 1] * a) * b;
   }
+  function grobeKachel(tx, ty) { // grobeHoehe für alle 128 x 128 Punkte einer Kachel
+    const h = new Float32Array(N * N), spalten = Array.from({ length: N }, (_, i) => klemme(((tx * N + i) * 100 - gx) / gs, 0, gb - 1.001));
+    for (let j = 0, z = 0; j < N; j++) {
+      const v = klemme(((ty * N + j) * 100 - gy) / gs, 0, gh - 1.001), b = v % 1, reihe = (v | 0) * gb;
+      for (let i = 0; i < N; i++) { const u = spalten[i], a = u % 1, o = reihe + (u | 0); h[z++] = (uebersicht[o] * (1 - a) + uebersicht[o + 1] * a) * (1 - b) + (uebersicht[o + gb] * (1 - a) + uebersicht[o + gb + 1] * a) * b; }
+    }
+    return h;
+  }
   let letzteNr = NaN, letzteKachel = null;
   function km(p, q) { // Höhe am Rasterpunkt; p und q in km
     const nr = (p >> 7) * 1000 + (q >> 7);
@@ -135,13 +143,17 @@ async function baueRaum() {
     const u = x / 100, v = y / 100, i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j;
     return (km(i, j) * (1 - a) + km(i + 1, j) * a) * (1 - b) + (km(i, j + 1) * (1 - a) + km(i + 1, j + 1) * a) * b;
   }
+  const stuetzen = { i: NaN, j: NaN, w: new Array(16).fill(0), rau: 0 }; // die 16 Werte rund um das letzte Kilometerfeld: Die nächste Frage gilt fast immer demselben
   function wildnis(x, y) { // dasselbe ohne Knicke (B-Spline), für das Gelände aus der Nähe
-    const u = x / 100, v = y / 100, i = Math.floor(u), j = Math.floor(v), g = a => [(1 - a) ** 3 / 6, (3 * a ** 3 - 6 * a * a + 4) / 6, (-3 * a ** 3 + 3 * a * a + 3 * a + 1) / 6, a ** 3 / 6], gu = g(u - i), gv = g(v - j);
+    const u = x / 100, v = y / 100, i = Math.floor(u), j = Math.floor(v), g = a => [(1 - a) ** 3 / 6, (3 * a ** 3 - 6 * a * a + 4) / 6, (-3 * a ** 3 + 3 * a * a + 3 * a + 1) / 6, a ** 3 / 6], gu = g(u - i), gv = g(v - j), { w } = stuetzen;
+    if (i !== stuetzen.i || j !== stuetzen.j) {
+      for (let k = 0; k < 16; k++) w[k] = km(i + (k & 3) - 1, j + (k >> 2) - 1);
+      Object.assign(stuetzen, { i, j, rau: Math.max(...w) - Math.min(...w) });
+    }
     let h = 0;
-    const w = Array.from({ length: 16 }, (_, k) => km(i + (k & 3) - 1, j + (k >> 2) - 1));
     for (let k = 0; k < 16; k++) h += gu[k & 3] * gv[k >> 2] * w[k];
     // Je rauer das Gebirge, desto mehr Grate: Die Daten haben nur einen Wert je Kilometer.
-    const rau = Math.max(...w) - Math.min(...w), grat = (l, f) => 1 - Math.abs(2 * rausch(x / l + f, y / l) - 1);
+    const { rau } = stuetzen, grat = (l, f) => 1 - Math.abs(2 * rausch(x / l + f, y / l) - 1);
     return rau < 12 ? h : h + (rau - 12) * (0.2 * (grat(88, 0) - 0.5) + 0.1 * (grat(37, 9) - 0.5) + 0.045 * (grat(16, 4) - 0.5));
   }
   const holeKachel = name => { gibt.add('!' + name); return ladeSkript(`data/hoehe/${name}.js`).catch(() => gibt.delete('!' + name)); };
@@ -152,7 +164,7 @@ async function baueRaum() {
     for (const w of wachsend) w.seit = -1e9; // die Strecke braucht die fertigen Höhen
     lasseWachsen();
     for (const [n, h] of hoehenKacheln) { const [tx, ty] = n.split('_'); kachelNr.set(tx * 1000 + +ty, h); }
-    letzteNr = NaN;
+    letzteNr = stuetzen.i = NaN;
   }
   const wachsend = new Set(); // Kacheln, die von der groben zur genauen Höhe übergehen, damit Berge nicht aufspringen
   const schreibeFenster = (tx, ty, h) => { waehle('fenster'); gl.texSubImage2D(gl.TEXTURE_2D, 0, (tx & 7) * N, (ty & 7) * N, N, N, gl.RED, gl.FLOAT, h); };
@@ -165,6 +177,7 @@ async function baueRaum() {
     }
   }
   function pflegeHoehen() {
+    stuetzen.i = NaN; // seit dem letzten Bild können neue Höhen da sein
     const nah = kam.k > 0.006;
     fensterAn = klemme(fensterAn + (nah ? 0.04 : -0.04), 0, 1);
     if (!nah) return;
@@ -179,9 +192,9 @@ async function baueRaum() {
       const soll = name + (da ? '+' : '');
       if (plaetze[platz] === soll) continue;
       if (++anzahl > 6) { neuZeichnen = true; break; }
-      const nr = tx * 1000 + ty, grob = () => Float32Array.from(leer, (_, i) => grobeHoehe((tx * N + i % N) * 100, (ty * N + (i / N | 0)) * 100));
-      if (da && !kachelNr.has(nr)) { const g = grob(), jetzt = g.slice(); kachelNr.set(nr, jetzt); letzteNr = NaN; wachsend.add({ tx, ty, grob: g, ziel: da, jetzt, seit: performance.now() }); }
-      schreibeFenster(tx, ty, da ? kachelNr.get(nr) : gibt.has(name) ? grob() : leer);
+      const nr = tx * 1000 + ty;
+      if (da && !kachelNr.has(nr)) { const g = grobeKachel(tx, ty), jetzt = g.slice(); kachelNr.set(nr, jetzt); letzteNr = NaN; wachsend.add({ tx, ty, grob: g, ziel: da, jetzt, seit: performance.now() }); }
+      schreibeFenster(tx, ty, da ? kachelNr.get(nr) : gibt.has(name) ? grobeKachel(tx, ty) : leer);
       plaetze[platz] = soll;
     }
     lasseWachsen();
@@ -199,7 +212,7 @@ async function baueRaum() {
   const vorher = { t: textur('boden3', gl.LINEAR_MIPMAP_LINEAR), rand: [0, 0, 0, 0], seit: 0, dauer: 1 }; // das vorige Bild 0: Das neue blendet darüber ein
   if (schaerfe) gl.texParameterf(gl.TEXTURE_2D, schaerfe.TEXTURE_MAX_ANISOTROPY_EXT, 8);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  let meerDa = null, stand = '', ruhtSeit = 0, wecker = 0, gemalt = 0;
+  let meerDa = null, stand = '', feinGemalt = 0, ruhtSeit = 0, wecker = 0, gemalt = 0;
   const luftbild = () => satellit && !(fahrt && brennweite() / kam.k < 2500); // dicht am Zug wären die Aufnahmen (10 m je Bildpunkt) nur noch Matsch
   function male(b, x0, y0, einheiten, laenderDa, strecke) { // einheiten je Bildpunkt; Wasser bleibt durchsichtig
     const k = b.k, B = b.c.width, h = b.c.height, stift = einheiten * B / 2048, bereich = { x0, y0, x1: x0 + B * einheiten, y1: y0 + h * einheiten, k: 1 / einheiten };
@@ -250,7 +263,7 @@ async function baueRaum() {
   let flach = null; // die 2D-Karte als Bodenbild für das Umschalten, siehe maleFlachbild
   function pflegeFlach() {
     if (raum.lauf === 1) { flach = null; return; }
-    const art = [satellit?.stand, feinStand, fluesse.length, offen, !fokus || fokus === 1, naheLaender().length].join(), dauert = flach && performance.now() - flach.seit < 200;
+    const art = [satellit?.stand, fluesse.length, offen, !fokus || fokus === 1, naheLaender().length].join(), dauert = flach && performance.now() - flach.seit < 200;
     if (dauert || flach?.art === art && (fahrt || Math.abs(Math.log(kam.k / flach.k)) < 0.4 && Math.hypot(kam.x - flach.x, kam.y - flach.y) * kam.k < 0.2 * Math.min(W, H))) return;
     flach = { ...maleFlachbild(flachgrund), art, seit: performance.now() };
     waehle('flachbild'); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, flachgrund); gl.generateMipmap(gl.TEXTURE_2D);
@@ -261,12 +274,13 @@ async function baueRaum() {
     const art = luftbild() ? 'Luftbild' : 'gemalt' + fluesse.length, neueKacheln = b => b.fehlt && b.stand !== satellit?.stand;
     if (boeden[2].schluessel !== art || neueKacheln(boeden[2])) { male(boeden[2], MEERBOX[0], MEERBOX[1], MEERBOX[2] / 2048, []); boeden[2].schluessel = art; }
     // Mit geladenen Gleisen dauert das große Bild zu lange für flüssiges Zoomen und Fahren: erst schärfen, wenn die Karte steht.
-    const jetztStand = [kam.x, kam.y, kam.k, kam.r].join();
+    const jetztStand = [kam.x, kam.y, kam.k, kam.r, kipp.toFixed(3)].join();
     if (stand !== jetztStand) { stand = jetztStand; ruhtSeit = performance.now(); clearTimeout(wecker); wecker = setTimeout(() => { neuZeichnen = true; wecke(); }, 260); }
     const fein = !da.length || performance.now() - ruhtSeit > 250 && raum.lauf === 1;
     if (fein && !fahrt && feinAb(kam.k * dpr)) { const r = Math.hypot(W, H) / 2 / kam.k; ladeFeines({ x0: kam.x - r, y0: kam.y - r, x1: kam.x + r, y1: kam.y + r }); } // 2D braucht sie schon, wenn man zurückschaltet
+    if (fein || !boeden[0].schluessel) feinGemalt = feinStand; // wegen neuer Reliefs nicht mitten in der Bewegung neu malen
     for (const [i, mal] of [[0, 1], [1, 6]]) {
-      const b = boeden[i], stufe = Math.round(Math.log(Math.max(breite * mal, [6000, 40000][i])) / Math.log(1.6)), g = 1.6 ** stufe, schluessel = art + stufe + fern + (luftbild() ? '' : feinStand) + da.map(l => l.id).join();
+      const b = boeden[i], stufe = Math.round(Math.log(Math.max(breite * mal, [6000, 40000][i])) / Math.log(1.6)), g = 1.6 ** stufe, schluessel = art + stufe + fern + (luftbild() ? '' : feinGemalt) + da.map(l => l.id).join();
       if (i && g > 700000) { b.rand = [0, 0, 0, 0]; b.schluessel = ''; continue; }
       // Die Kamera schaut nach vorn: Der Ausschnitt liegt etwas in Blickrichtung.
       const vor = 0.16 * g * Math.sin(kipp), x = kam.x - Math.sin(kam.r) * vor, y = kam.y - Math.cos(kam.r) * vor;
@@ -369,10 +383,12 @@ async function baueRaum() {
       vec2 dx = dFdx(ort), dy = dFdy(ort);
       float drin = texture(maske, (ort - maskenRand.xy) * maskenRand.zw).r, deckt = platte > 0. ? clamp((drin - .5) / max(fwidth(drin), .001) + .5, 0., 1.) : 1.; // scharfe Kante, geglättet über einen Bildpunkt
       if (deckt < .02) discard;
-      vec4 f = innen(ort, bodenRand2, 1.) > 0. ? aus1(boden2, bodenRand2, dx, dy) : vec4(0);
-      float a = innen(ort, bodenRand1, (bodenRand1.z - bodenRand1.x) * .04 + 1.); if (a > 0.) f = mix(f, aus1(boden1, bodenRand1, dx, dy), a);
-      if (frisch < 1.) { a = innen(ort, bodenRand3, (bodenRand3.z - bodenRand3.x) * .04 + 1.); if (a > 0.) f = mix(f, aus1(boden3, bodenRand3, dx, dy), a); }
-      a = innen(ort, bodenRand0, (bodenRand0.z - bodenRand0.x) * .04 + 1.) * frisch; if (a > 0.) f = mix(f, aus1(boden0, bodenRand0, dx, dy), a);
+      float a0 = innen(ort, bodenRand0, (bodenRand0.z - bodenRand0.x) * .04 + 1.) * frisch, a3 = frisch < 1. ? innen(ort, bodenRand3, (bodenRand3.z - bodenRand3.x) * .04 + 1.) : 0., a1 = innen(ort, bodenRand1, (bodenRand1.z - bodenRand1.x) * .04 + 1.);
+      vec4 f = vec4(0); // was ein schärferes Bild ganz verdeckt, wird gar nicht erst gelesen
+      if (a0 < 1. && a3 < 1. && a1 < 1. && innen(ort, bodenRand2, 1.) > 0.) f = aus1(boden2, bodenRand2, dx, dy);
+      if (a0 < 1. && a3 < 1. && a1 > 0.) f = mix(f, aus1(boden1, bodenRand1, dx, dy), a1);
+      if (a0 < 1. && a3 > 0.) f = mix(f, aus1(boden3, bodenRand3, dx, dy), a3);
+      if (a0 > 0.) f = mix(f, aus1(boden0, bodenRand0, dx, dy), a0);
       vec3 wasser = textureLod(meer, (ort - meerRand.xy) / meerRand.zw, 0.).rgb;
       vec3 landfarbe = f.a > .01 ? f.rgb / f.a : vec3(0); mat2 dreh = mat2(.8, .6, -.6, .8);
       // Neigung aus vier Nachbarhöhen, Licht von Nordwesten wie auf Reliefkarten
@@ -472,9 +488,11 @@ async function baueRaum() {
 
   /* ---------- Bild ---------- */
   let zeit = 0, nahAn = 0;
+  let punkte60 = 4e6, traege = 0; // so viele Bildpunkte in Bewegung; kommen die Bilder trotzdem zu langsam, werden es weniger
   const umgebung = baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE });
   const seltsam = [1e9, 1e9, 1, 0];
   const raum = {
+    steht: false, // die Kamera ruht: alles in voller Schärfe
     lauf: 0, // wie weit das Umschalten ist, gleichmäßig von 0 (2D) bis 1 (3D)
     get blende() { const u = raum.lauf; return u * u * u * (u * (6 * u - 15) + 10); }, // dasselbe mit weichem Anfang und Ende
     get ueberhoehung() { return raum.blende * HOCH * Math.max(1, brennweite() / kam.k / 3000) ** 0.42; },
@@ -482,14 +500,19 @@ async function baueRaum() {
     hoehe: (x, y) => (nahAn && umgebung.nahHoehe(x, y) || gelaende(x, y)) * raum.ueberhoehung,
     wildnis, ladeHoehen, umgebung,
     hebung: l => hebung(l) * Math.max(raum.blende, 0.02) * brennweite() / kam.k, // nie ganz flach, sonst flimmert die Platte mit dem Boden
-    groesse() { flach = null; flaeche.width = W * dpr; flaeche.height = H * dpr; },
-    zeichne() {
+    groesse() { flach = null; },
+    zeichne(dt) {
+      // In Bewegung genügen weniger Bildpunkte, sonst schafft die Grafikkarte auf einem 4K-Schirm keine 60 Bilder je Sekunde; steht die Karte, wird sie ganz scharf.
+      if ((traege = Math.max(0, traege + (dt > 0.022 ? 2 : -1))) > 40) { punkte60 = Math.max(W * H / 2, punkte60 * 0.7); traege = 0; }
+      raum.steht = raum.lauf === 1 && !fahrt && performance.now() - ruhtSeit > 250;
+      const punktdichte = raum.steht ? dpr : Math.min(dpr, Math.sqrt(punkte60 / W / H)), breite = Math.round(W * punktdichte), hoehe = Math.round(H * punktdichte);
+      if (flaeche.width !== breite || flaeche.height !== hoehe) { flaeche.width = breite; flaeche.height = hoehe; }
       pflegeHoehen(); pflegeFlach(); pflegeBoden(); pflegePlatten();
       zeit = performance.now() / 1000;
       const F = brennweite(), D = F / kam.k, nah = D < 5000, zug = fahrt?.zug ?? null;
-      let nochmal = false;
-      if (nah) { nochmal = umgebung.pflegeFelder(kam.x, kam.y, HOCH, nahAn ? 6 : 256) | umgebung.pflegeGruen(kam.x, kam.y); if (zug) nochmal |= umgebung.pflegeStrecke(zug.s, 1600, 3600); }
-      nahAn = klemme(nahAn + (nah ? 0.05 : -0.1), 0, 1) * +nah;
+      let nochmal = false, luecken = false;
+      if (nah) { luecken = umgebung.pflegeFelder(kam.x, kam.y, HOCH, nahAn ? 6 : 12); nochmal = luecken | umgebung.pflegeGruen(kam.x, kam.y); if (zug) nochmal |= umgebung.pflegeStrecke(zug.s, 1600, 3600); }
+      if (nahAn || !luecken) nahAn = klemme(nahAn + (nah ? 0.05 : -0.1), 0, 1) * +nah; // erst zeigen, wenn alle Felder da sind
       if (nochmal || nahAn && nahAn < 1) neuZeichnen = true;
       const S = Math.sin(kipp), C = Math.cos(kipp), c = Math.cos(kam.r), s = Math.sin(kam.r);
       // Kartenpunkt (x, y, z) von der Bildmitte aus -> rechts, unten, Tiefe; siehe aufSchirm
@@ -506,8 +529,6 @@ async function baueRaum() {
       gl.viewport(0, 0, flaeche.width, flaeche.height);
       gl.enable(gl.DEPTH_TEST); gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.bindVertexArray(gitter);
-      himmel.benutze({ ...luft, zeit, strahl: [W / 2 / F, H / 2 / F, 0, 0], neigung: [S, C], drehung: kam.r });
-      gl.depthMask(false); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3); gl.depthMask(true);
 
       const portale = zug?.portale ?? [], frisch = klemme((performance.now() - vorher.seit) / vorher.dauer, 0, 1);
       if (frisch < 1) neuZeichnen = true;
@@ -540,8 +561,10 @@ async function baueRaum() {
         gelaendeRinge();
         gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
       }
+      himmel.benutze({ ...luft, zeit, strahl: [W / 2 / F, H / 2 / F, 0, 0], neigung: [S, C], drehung: kam.r }); // nur wo kein Gelände steht
+      gl.depthMask(false); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 3); gl.depthMask(true);
       if (nahAn && !(luftbild() && !fahrt)) umgebung.zeichne(alles, zuege); // erfundene Bäume und Häuser passen nicht auf echte Aufnahmen
-      zeichnePunkte({ ...alles, brennweite: F, dpr });
+      zeichnePunkte({ ...alles, brennweite: F, dpr: punktdichte });
       gl.bindVertexArray(null);
     },
     verdeckt(x, y, z) { // steht ein Berg zwischen Kamera und Punkt?
@@ -554,7 +577,8 @@ async function baueRaum() {
     if (fahrt) steigeAus();
     if (raumZiel) wechsleAnsicht();
     raumFertig = null; raumWeg();
+    flaeche.replaceWith(flaeche.cloneNode()); // auf der alten Leinwand ginge 3D nie wieder
   });
-  raum.groesse();
+  await pruefeProgramme();
   return raum;
 }
