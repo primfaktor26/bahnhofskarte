@@ -40,13 +40,13 @@ float hoehe(vec2 p) { // Geländehöhe in Karteneinheiten, nicht überhöht
 }
 `;
 const GLSL_DUNST = `
-uniform vec3 himmelUnten, himmelOben, sonne; uniform float sichtweite, dunst;
+uniform vec3 himmelUnten, himmelOben, sonne, tag; uniform float sichtweite, dunst; // tag = Farbe des Lichts
 vec3 himmel(vec3 r) {
   vec3 f = mix(himmelUnten, himmelOben, pow(clamp(r.z * 1.6, 0., 1.), .6));
   float s = max(dot(normalize(r), sonne), 0.);
   return f + vec3(1., .85, .55) * (pow(s, 900.) * 1.5 + pow(s, 12.) * .12);
 }
-vec3 imDunst(vec3 f, vec3 weg) { float d = length(weg) / sichtweite; return mix(f, himmelUnten, dunst * (1. - exp(-d * d))); }
+vec3 imDunst(vec3 f, vec3 weg) { float d = length(weg) / sichtweite; return mix(f * tag, himmelUnten, dunst * (1. - exp(-d * d))); }
 `;
 
 // Zufall aus dem Ort: derselbe hier und auf der Grafikkarte, damit Bäume dort stehen, wo der Boden Wald zeigt.
@@ -497,7 +497,8 @@ async function baueRaum() {
       const sicht = [a * c, -b * C * s, -q * S * s, -S * s, -a * s, -b * C * c, -q * S * c, -S * c, 0, b * S, -q * C, -C, 0, 0, q * D - 2 * fern * nahe / (fern - nahe), D];
       const auge = [s * D * S, c * D * S, D * C];
       const naehe = klemme((9000 - D) / 6000, 0, 1);
-      const luft = { himmelUnten: [0.87, 0.945, 0.98], himmelOben: [0.33, 0.6, 0.86], sonne: [SONNE[0], SONNE[1] * (2 * naehe - 1), SONNE[2]], sichtweite: Math.max(D * 7, 14000), dunst: raum.blende };
+      const abend = hat('abend') ? raum.blende : 0, misch = (a, b) => a.map((v, i) => v + (b[i] - v) * abend); // Zubehör aus dem Kiosk
+      const luft = { himmelUnten: misch([0.87, 0.945, 0.98], [1, 0.74, 0.5]), himmelOben: misch([0.33, 0.6, 0.86], [0.36, 0.36, 0.66]), tag: misch([1, 1, 1], [1.04, 0.84, 0.7]), sonne: [SONNE[0], SONNE[1] * (2 * naehe - 1), SONNE[2]], sichtweite: Math.max(D * 7, 14000), dunst: raum.blende };
       const fm = fensterMitte, halb = 4 * N * 100, nx = Math.round(kam.x / FELDG) * FELDG, ny = Math.round(kam.y / FELDG) * FELDG, zuege = zug?.zuege ?? [];
       const alles = { ...PLATZ, ...luft, sicht, auge, kamera: [kam.x, kam.y], bodenhoehe: boden, hoch: raum.ueberhoehung, zeit, abstand: D, ducken: +(!!fahrt && !fahrt.innen && !fahrt.anflug && D < 400), schattenAn: 0, vorwaerts: [-s, -c],
         nahAn, nahRand: [nx - 1750, ny - 1750, nx + 1750, ny + 1750], fensterRand: [fm[0] - halb, fm[1] - halb, fm[0] + halb, fm[1] + halb], fensterAn };

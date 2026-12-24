@@ -392,6 +392,7 @@ function nachAenderung() {
   zeigeStand();
   zeigeTafel();
   if (!ok) $('tafelText').textContent = NICHT_GESPEICHERT;
+  pruefeMeilenstein();
   wecke();
   return ok;
 }
@@ -441,6 +442,7 @@ function bewegePins(dt) { // Feder je Pin; angetrieben davon, wie schnell sich d
 function landung(p) {
   p.t = 1; p.a = 0.62; p.va = -7; p.vl = -9;
   wellen.push({ x: p.x, y: p.y, t: 0, farbe: p.sterne === 5 ? '255,210,62' : '226,35,26' });
+  feierePin(p);
   for (const q of pins) { // der Einschlag lässt Nachbarn mitzittern
     const d = Math.hypot(q.px - p.px, q.py - p.py);
     if (q !== p && q.px !== null && d < 170) stupse(q, (q.px < p.px ? -1 : 1) * 9 * (1 - d / 170));
@@ -528,7 +530,7 @@ function zeichnePin(p) {
     pctx.save(); pctx.translate(x + kx, y + ky); pctx.rotate(a);
     pctx.drawImage(HAUFEN, -2.1 * r, -2.5 * r, 4.2 * r, 4.2 * r);
     pctx.restore();
-  } else pctx.drawImage(gold ? GOLD : ROT, x + kx - r, y + ky - r, 2 * r, 2 * r);
+  } else pctx.drawImage(gold ? GOLD : pinkopf(), x + kx - r, y + ky - r, 2 * r, 2 * r);
   if (gold) zeichneHeiligenschein(x + kx, y + ky, r, a, p.eigen);
   pctx.globalAlpha = 1;
 }
@@ -783,12 +785,13 @@ function zeichneOben() {
     pctx.fillStyle = '#fff'; pctx.strokeStyle = '#17408f'; pctx.lineWidth = 4;
     pctx.beginPath(); pctx.arc(x, y, 7, 0, 7); pctx.fill(); pctx.stroke();
   }
-  for (const w of wellen) {
+  for (const w of wellen) if (!w.konfetti) {
     const [x, y] = aufSchirm(w.x, w.y);
     pctx.strokeStyle = `rgba(${w.farbe},${1 - w.t})`; pctx.lineWidth = 4 * (1 - w.t);
     pctx.beginPath(); pctx.ellipse(x, y, 6 + 42 * w.t, 4 + 28 * w.t, 0, 0, 7); pctx.stroke();
   }
   for (const p of [...pins].sort((a, b) => a.py - b.py)) if (p.px !== null && p.f > 0.06) zeichnePin(p);
+  for (const w of wellen) if (w.konfetti) zeichneKonfetti(w);
 }
 
 /* ---------- Takt ---------- */
@@ -921,8 +924,8 @@ function takt(t) {
   const karteBewegt = wach || neuZeichnen;
   neuZeichnen = false;
   if (bewegePins(dt)) wach = true;
-  for (const w of wellen) w.t += dt / 0.55;
-  while (wellen[0]?.t >= 1) wellen.shift();
+  for (const w of wellen) w.t += dt / (w.dauer ?? 0.55);
+  for (let i = wellen.length - 1; i >= 0; i--) if (wellen[i].t >= 1) wellen.splice(i, 1);
   if (wellen.length || funkelt()) wach = true;
   if (!ruhig.matches) uhr = t / 1000;
 
@@ -1066,7 +1069,7 @@ addEventListener('keydown', e => {
 // Zwei Nachkommastellen: So verändert selbst in Russland (8.602 Bahnhöfe) jeder einzelne die Zahl.
 const anteil = l => (l.besucht / l.n).toLocaleString('de-DE', { style: 'percent', minimumFractionDigits: l.besucht % l.n ? 2 : 0, maximumFractionDigits: 2 });
 function zeigeStand() {
-  zeigeListe();
+  zeigeListe(); zeigeKiosk();
   const da = pins.filter(p => !p.weg), l = landVon[offen];
   for (const x of laender) x.besucht = 0;
   for (const p of da) if (landVon[p.land]?.n) landVon[p.land].besucht++;
@@ -1232,7 +1235,7 @@ $('suchform').addEventListener('submit', e => { e.preventDefault(); nimmTreffer(
 /* ---------- Sicherung als Datei ---------- */
 
 $('sichern').onclick = () => {
-  const name = `bahnhofskarte-${heute()}.json`, url = URL.createObjectURL(new Blob([pinDaten()], { type: 'application/json' }));
+  const name = `bahnhofskarte-${heute()}.json`, url = URL.createObjectURL(new Blob([kiosk.gekauft.length ? JSON.stringify({ ...JSON.parse(pinDaten()), kiosk }) : pinDaten()], { type: 'application/json' }));
   Object.assign(document.createElement('a'), { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   $('sicherText').textContent = `„${name}“ wird heruntergeladen. Du findest die Datei bei deinen Downloads.`;
@@ -1250,6 +1253,8 @@ $('ladeDatei').onchange = async e => { // führt zusammen: löscht nichts, über
   if (!datei) return;
   let alle = [];
   try { alle = Object.entries(JSON.parse(await datei.text()) ?? {}); } catch { /* keine JSON-Datei: gilt unten als leer */ }
+  const regal = pruefeKiosk(alle.find(([id]) => id === 'kiosk')?.[1]);
+  alle = alle.filter(([id]) => id !== 'kiosk');
   e.target.value = ''; // sonst löst dieselbe Datei beim nächsten Mal nichts aus
   const gut = alle.filter(istPin);
   if (!gut.length) { $('sicherText').textContent = `In „${datei.name}“ sind keine Bahnhofs-Pins. Es wurde nichts geändert.`; return; }
@@ -1260,6 +1265,12 @@ $('ladeDatei').onchange = async e => { // führt zusammen: löscht nichts, über
     pins = pins.filter(p => p.id !== id);
     pins.push(neuerPin(id, d, ruhig.matches ? 1 : 0));
     neue++;
+  }
+  if (regal.gekauft.length) { // Einkäufe zusammenlegen; was hier gerade ausgewählt ist, bleibt
+    kiosk.gekauft = [...new Set([...kiosk.gekauft, ...regal.gekauft])];
+    if (kiosk.pin === 'rot') kiosk.pin = regal.pin;
+    if (kiosk.zug === 'ice') kiosk.zug = regal.zug;
+    speichereKiosk();
   }
   const doppelt = gut.length - neue, schlecht = alle.length - gut.length;
   $('sicherText').textContent = [`${zahl(neue)} ${neue === 1 ? 'neuer Pin' : 'neue Pins'} geladen`, doppelt && `${zahl(doppelt)} ${doppelt === 1 ? 'war' : 'waren'} schon da`,
@@ -1296,10 +1307,11 @@ function messe() {
 new ResizeObserver(() => document.body.style.setProperty('--fuss', document.querySelector('footer').offsetHeight + 'px')).observe(document.querySelector('footer')); // mit Bildquelle wird die Fußzeile höher
 addEventListener('resize', () => { messe(); if (offen || fahrt) wecke(); else fliege(ansicht(null), 0.3); });
 addEventListener('hashchange', () => { if ((landVon[location.hash.slice(1)]?.id ?? null) !== offen) zeige(); }); // zwei Wechsel kurz nacheinander melden sich zweimal mit derselben Adresse
-addEventListener('storage', e => { if (e.key === SPEICHER) { lesePins(); zeigeStand(); zeigeTafel(); wecke(); } }); // zweiter Tab
+addEventListener('storage', e => { if (e.key === SPEICHER || e.key === KIOSK) { lesePins(); leseKiosk(); zeigeStand(); zeigeTafel(); wecke(); } }); // zweiter Tab
 
 messe();
 lesePins();
+starteKiosk();
 Object.assign(kam, ansicht(null));
 zeige();
 for (const f of ['relief', 'fluesse']) ladeSkript(`data/${f}.js`).catch(() => {}); // fehlen sie, bleibt die Karte flach und ohne Flüsse

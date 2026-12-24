@@ -187,7 +187,7 @@ function baueFahrt(strecke, von, nach) {
   const f = {
     strecke, von, nach, s: strecke.start + ZUGLAENGE / 2, v: 0, soll: 230, raffer: 1, innen: false, da: false,
     gier: 0.42, neigung: 1.17, abstand: 135, zielAbstand: 135, kipp: 1.17, warte: 4.2,
-    gegenzug: null, zug: { s: 0, zuege: [], portale: [] },
+    gegenzug: null, zug: { s: 0, zuege: [], portale: [] }, qualm: [], qualmZeit: 0,
     anflug: ruhig.matches ? null : { ...kam, kipp, boden, t: 0 }, // Kamera beim Einsteigen: gleitet von der Karte zum Bahnsteig
     get rest() { return Math.max(0, kopfziel - f.s); },
     naechster: () => strecke.halte.find(h => h.s + ZUGLAENGE / 2 > f.s + 1) ?? strecke.halte.at(-1),
@@ -202,6 +202,13 @@ function baueFahrt(strecke, von, nach) {
       if (f.gegenzug === null && f.v > 25 && Math.random() < dt * 0.09) f.gegenzug = f.s + 2600;
       if (f.gegenzug !== null) { f.gegenzug -= 62 * Math.min(eile, 4) * dt; if (f.gegenzug < f.s - 1500 || f.gegenzug < 300) f.gegenzug = null; }
       f.zug.s = f.s;
+      if (kiosk.zug === 'dampf' && (f.qualmZeit -= dt) < 0) { // Wolken aus dem Schornstein der Dampflok, gezeichnet in zeichneFahrt
+        f.qualmZeit = f.v > 1 ? 0.13 : 0.45;
+        const [x, y, z, hx, hy] = u.an(f.s - 2.4);
+        if (!u.tunnelBei(f.s)) f.qualm.push([x - hy * GLEIS, y + hx * GLEIS, z, 0, Math.random()]);
+        if (f.qualm.length > 34) f.qualm.shift();
+      }
+      for (const q of f.qualm) q[3] += dt;
       f.zug.zuege = [[f.s, GLEIS, 1], ...f.gegenzug !== null && f.gegenzug < strecke.laenge - 200 ? [[f.gegenzug, -GLEIS, -1]] : []];
       f.zug.portale = strecke.portale.map(p => [Math.abs(p[0] - f.s), p]).sort((p, q) => p[0] - q[0]).slice(0, 4).map(([, [s, r]]) => { const [x, y, z, hx, hy] = u.an(s); return [x, y, hx * r, hy * r, z * raum.ueberhoehung]; });
       raum.lauf = Math.min(1, raum.lauf + dt / 1.7);
@@ -336,8 +343,9 @@ function zeigeFahrt() {
   setze('fahrtVon', fahrt.von[1]); setze('fahrtNach', fahrt.nach[1]);
   $('tempo').value = fahrt.soll;
   zeigeInnen(false); zeigeRaffer(1);
+  if (hat('pfeife')) pfeife();
 }
-function zeigeInnen(an) { fahrt.innen = an; fahrt.blickGier = fahrt.blickNeigung = 0; $('fuehrerstand').textContent = an ? 'Außenansicht' : 'Führerstand'; }
+function zeigeInnen(an) { fahrt.innen = an; fahrt.blickGier = fahrt.blickNeigung = 0; $('fuehrerstand').textContent = an ? 'Außenansicht' : 'Führerstand'; $('dackel').hidden = !an || !hat('dackel'); }
 function zeigeRaffer(n) { fahrt.raffer = n; for (const b of $('raffer').children) b.ariaPressed = +b.value === n; }
 function zeigeAnzeige() { // jedes Bild, schreibt nur bei Änderung
   const f = fahrt, h = f.naechster(), ziel = h === f.strecke.halte.at(-1), gesamt = f.strecke.ende - f.strecke.start;
@@ -345,6 +353,7 @@ function zeigeAnzeige() { // jedes Bild, schreibt nur bei Änderung
   setze('fahrtHalt', f.warte ? 'Bitte einsteigen, die Türen schließen.' : ziel ? `Nächster Halt: ${h.name}` : `Nächster Bahnhof: ${h.name}`);
   setze('fahrtRest', `Noch ${km(f.rest)} km`);
   setze('fahrtTempo', `${Math.round(f.v * KMH)} km/h`);
+  $('dackel').classList.toggle('steht', f.v < 1);
   $('fahrtBalken').style.transform = `scaleX(${klemme(1 - f.rest / gesamt, 0, 1).toFixed(4)})`;
 }
 function ankunft() {
@@ -357,9 +366,19 @@ function ankunft() {
   zeigeInnen(false);
   fahrt.zielAbstand = 150;
 }
+const WOLKE = vorlage(96, k => { // ein paar weiche Bäusche
+  for (const [x, y, r] of [[48, 48, 40], [32, 54, 26], [62, 56, 28], [52, 32, 26]]) { const g = k.createRadialGradient(x - r * 0.2, y - r * 0.3, 0, x, y, r); g.addColorStop(0, '#ffffffd9'); g.addColorStop(0.55, '#eef1f48c'); g.addColorStop(1, '#dfe5ea00'); k.fillStyle = g; k.fillRect(0, 0, 96, 96); }
+});
 function zeichneFahrt(c) { // Namen der nächsten Bahnhöfe über der Landschaft; von weit weg der Zug als Marke
   const f = fahrt, u = raum.umgebung;
   c.textAlign = 'center'; c.textBaseline = 'middle';
+  if (!f.innen && f.abstand < 900) for (const [x, y, z, alt, zufall] of f.qualm) if (alt < 3.2) {
+    const [px, py, g] = aufSchirm(x + alt * (zufall - 0.5) * 1.6, y - alt * 0.7, z * raum.ueberhoehung + 5.4 + alt * 2.6);
+    if (!g) continue;
+    const r = (1 + alt * 1.7) * kam.k * g;
+    c.globalAlpha = 0.9 * (1 - alt / 3.2) ** 1.2; c.drawImage(WOLKE, px - r, py - r, 2 * r, 2 * r);
+  }
+  c.globalAlpha = 1;
   const belegt = [];
   if (f.abstand < 1500) for (const h of f.strecke.halte.toSorted((a, b) => Math.abs(a.s - f.s) - Math.abs(b.s - f.s))) { // nahe zuerst, ferne nur, wo Platz ist
     const d = h.s - f.s + ZUGLAENGE / 2;
@@ -380,7 +399,7 @@ function zeichneFahrt(c) { // Namen der nächsten Bahnhöfe über der Landschaft
   if (f.abstand > 700) {
     const [x, y, z] = u.an(f.s), [px, py] = aufSchirm(x, y, z * raum.ueberhoehung);
     c.fillStyle = '#17408f'; c.strokeStyle = '#fff'; c.lineWidth = 3; c.beginPath(); c.arc(px, py, 17, 0, 7); c.fill(); c.stroke();
-    c.font = '18px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif'; c.fillStyle = '#fff'; c.fillText('🚄', px, py + 1);
+    c.font = '18px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif'; c.fillStyle = '#fff'; c.fillText(kiosk.zug === 'dampf' ? '🚂' : kiosk.zug === 'banane' ? '🍌' : '🚄', px, py + 1);
   }
 }
 

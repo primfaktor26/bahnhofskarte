@@ -80,6 +80,36 @@ function wagenform(nase) {
   return [...e, ...f.e];
 }
 
+function dampflok() { // Theo mit seinem Schalwagen, zusammen so lang wie ein Wagen; Teile: 1 schwarz, 2 Stahl, 3 grün, 4 gelb, 5 rot, 6 Fenster, 7 Laterne, 8 blaugrün, 9 weiß
+  const f = formen();
+  const walze = (x0, x1, z, r, teil, y = 0, r1 = r, n = 20) => { for (let i = 0; i < n; i++) { const p = (x, q, j) => [x, y + q * Math.cos(j / n * 2 * Math.PI), z + q * Math.sin(j / n * 2 * Math.PI)]; f.viereck(p(x0, r, i), p(x1, r1, i), p(x1, r1, i + 1), p(x0, r, i + 1), teil); f.eck([x1, y, z], p(x1, r1, i + 1), p(x1, r1, i), teil); f.eck([x0, y, z], p(x0, r, i), p(x0, r, i + 1), teil); } };
+  const turm = (x, z0, z1, r0, r1, teil) => { const ab = f.e.length; f.kegel(r0, z0, z1, 14, teil, r1); f.kegel(r1, z1, z1 + 0.04, 14, teil); for (let i = ab; i < f.e.length; i += 7) f.e[i] += x; };
+  const rad = (x, r) => { for (const y of [-1.32, 1.2]) for (let i = 0; i < 18; i++) { const p = (q, j) => [x + r * Math.cos(j / 18 * 2 * Math.PI), q, 0.05 + r + r * Math.sin(j / 18 * 2 * Math.PI)], a = y, b = y + 0.12; f.viereck(p(a, i), p(b, i), p(b, i + 1), p(a, i + 1), 2); f.eck([x, a, 0.05 + r], p(a, i), p(a, i + 1), 5); f.eck([x, b, 0.05 + r], p(b, i + 1), p(b, i), 5); } };
+  const gesicht = (x, y, z, r, mund) => { // zwei Laternenaugen, ein Lächeln
+    for (const s of [-1, 1]) { walze(x - 0.25, x, z, r, 5, s * y); walze(x, x + 0.03, z, r * 0.74, 9, s * y); walze(x + 0.03, x + 0.05, z - r * 0.1, r * 0.34, 1, s * y - r * 0.12); }
+    for (let i = -8; i < 8; i++) { const p = (j, d) => [x + 0.15, j * 0.1, mund + 0.36 * (j / 8) ** 2 + d]; f.viereck(p(i, 0), p(i + 1, 0), p(i + 1, 0.11), p(i, 0.11), 9); }
+  };
+  // Lok
+  f.quader(-0.8, -1.3, 0.75, 12.2, 1.3, 1.5, 5); f.quader(12.1, -1.5, 0.6, 12.55, 1.5, 1.72, 5);
+  walze(4.2, 9.6, 2.7, 1.2, 3); walze(9.6, 12, 2.74, 1.32, 1); walze(12, 12.12, 2.8, 0.2, 2);
+  gesicht(12.42, 1.02, 2.62, 0.56, 0.86); for (const s of [-1, 1]) f.quader(12.1, s * 1.06 - 0.5, 3.24, 12.6, s * 1.06 + 0.5, 3.4, 3);
+  turm(10.8, 3.9, 5, 0.36, 0.46, 1); turm(10.8, 5, 5.4, 0.46, 0.68, 1); turm(7.2, 3.8, 4.4, 0.44, 0.44, 5); turm(7.2, 4.4, 4.75, 0.5, 0.16, 5);
+  f.quader(11.7, -0.08, 3.9, 11.9, 0.08, 4.3, 5); walze(11.6, 12.1, 4.55, 0.42, 5, 0, 0.48); walze(12.1, 12.14, 4.55, 0.36, 7);
+  f.quader(-0.6, -1.45, 1.5, 4.2, 1.45, 3.95, 3); f.quader(-1, -1.62, 3.95, 4.7, 1.62, 4.12, 3); f.quader(-0.8, -1.2, 4.12, 4.5, 1.2, 4.32, 3); f.quader(-0.6, -0.7, 4.32, 4.3, 0.7, 4.46, 3);
+  for (const y of [-1.49, 1.45]) f.quader(1.6, y, 2.75, 3.5, y + 0.04, 3.6, 6);
+  for (const y of [-1.02, 1.02]) walze(12.55, 13, 1.5, 0.2, 1, y, 0.36, 12); for (const x of [1, 5, 8.2, 11]) rad(x, 0.62);
+  // Wagen
+  f.quader(-13, -1.1, 0.7, -0.8, 1.1, 1, 1); f.quader(-12.6, -1.42, 1, -1.7, 1.42, 1.95, 5); f.quader(-12.2, -1.38, 1.95, -1.8, 1.38, 3.45, 8);
+  f.quader(-13, -1.6, 3.45, -1.4, 1.6, 3.66, 5); f.quader(-12, -0.85, 3.66, -2.5, 0.85, 4, 8); f.quader(-12.4, -1.05, 4, -2.1, 1.05, 4.2, 5);
+  for (const x of [-11.7, -9.5, -7.3]) for (const [y, g] of [[-1.44, -1.47], [1.38, 1.44]]) { f.quader(x, y, 2.1, x + 1.6, y + 0.06, 3.35, 4); f.quader(x + 0.2, g, 2.25, x + 1.4, g + 0.03, 3.1, 6); }
+  gesicht(-1.55, 0.6, 2.35, 0.34, 1.2); for (const x of [-11.4, -9.6, -4.4, -2.8]) rad(x, 0.5);
+  // Schal: einmal um den Wagen gewickelt, Knoten oben, ein Ende flattert nach hinten
+  for (let i = 0; i < 8; i++) for (const y of [-1.7, 1.64]) f.quader(-4.6, y, 0.9 + i * 0.42, -3.7, y + 0.06, 1.32 + i * 0.42, i % 2 ? 9 : 4);
+  for (let i = 0; i < 8; i++) f.quader(-4.6, -1.7 + i * 0.425, 4.2, -3.7, -1.275 + i * 0.425, 4.28, i % 2 ? 4 : 9);
+  f.quader(-4.7, -0.45, 4.28, -3.6, 0.45, 4.72, 4); for (let i = 0; i < 9; i++) f.quader(-5.4 - i * 0.7, -0.32 + 0.25 * Math.sin(i), 4.5 + 0.16 * Math.sin(i * 1.3), -4.7 - i * 0.7, 0.32 + 0.25 * Math.sin(i), 4.58 + 0.16 * Math.sin(i * 1.3), i % 2 ? 4 : 9);
+  return f.e;
+}
+
 /* ---------- Umgebung ---------- */
 
 function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
@@ -375,47 +405,50 @@ function baueUmgebung({ gl, programm, waehle, textur, klein, wildnis, SONNE }) {
   /* ----- Zug ----- */
   const wagenprogramm = programm(`#version 300 es
     precision highp float; layout(location = 0) in vec3 p; layout(location = 1) in vec3 n; layout(location = 2) in float t;
-    uniform mat4 sicht; uniform vec3 mitte, laengs, seite, auf; out vec3 weg, normale, lokal; flat out float teil;
-    void main() { weg = mitte + laengs * p.x + seite * p.y + auf * p.z; normale = laengs * n.x + seite * n.y + auf * n.z; lokal = p; teil = t; gl_Position = sicht * vec4(weg, 1); }`, `#version 300 es
+    uniform mat4 sicht; uniform vec3 mitte, laengs, seite, auf; uniform float krumm; out vec3 weg, normale, lokal; flat out float teil;
+    void main() { weg = mitte + laengs * p.x + seite * p.y + auf * (p.z + (p.z > .9 ? krumm * (p.x * p.x / 90. - .5) : 0.)); normale = laengs * n.x + seite * n.y + auf * n.z; lokal = p; teil = t; gl_Position = sicht * vec4(weg, 1); }`, `#version 300 es
     precision highp float; ${GLSL_DUNST} ${GLSL_SCHATTEN} ${LICHT}
-    in vec3 weg, normale, lokal; flat in float teil; uniform vec3 auge; uniform float nase, vorn, finster; out vec4 aus;
+    in vec3 weg, normale, lokal; flat in float teil; uniform vec3 auge, wand, streif, sockel, dach; uniform float nase, vorn, finster, krumm, leucht, glanz; out vec4 aus;
     float kante(float a, float x) { float w = fwidth(x) * .7 + .004; return smoothstep(a - w, a + w, x); }
     void main() {
-      vec3 n = normalize(normale), b = normalize(weg - auge), f = vec3(.93, .94, .95); float glas = 0., glut = 0.;
+      vec3 n = normalize(normale), b = normalize(weg - auge), f = wand; float glas = 0., glut = 0.;
       if (teil == 1.) f = vec3(.16, .17, .19);
       else if (teil == 2.) f = vec3(.55, .58, .6);
+      else if (teil > 2.) { f = teil == 3. ? vec3(.30, .58, .22) : teil == 4. ? vec3(.93, .78, .20) : teil == 5. ? vec3(.68, .15, .10) : teil == 8. ? vec3(.28, .46, .45) : vec3(.95); if (teil == 6.) glas = 1.; if (teil == 7.) glut = 1.; } // Dampflok
       else {
         float x = lokal.x, z = lokal.z, seite = step(.55, abs(lokal.y));
-        f = mix(vec3(.42, .45, .48), f, kante(.85, z)); f = mix(f, vec3(.62, .65, .68), kante(3.72, z));
-        f = mix(f, vec3(.82, .06, .1), kante(1.32, z) * (1. - kante(1.62, z)));
+        f = mix(sockel, f, kante(.85, z)); f = mix(f, dach, kante(3.72, z));
+        f = mix(f, streif, kante(1.32, z) * (1. - kante(1.62, z)));
         float band = kante(2.12, z) * (1. - kante(3.1, z)) * seite * (1. - kante(nase > 0. ? 5.2 : 12., x)) * kante(-12., x);
         float steg = nase > 0. && x > 3.4 ? 0. : 1. - kante(.92, abs(fract(x / 2.4) - .5) * 2.);
         glas = band * mix(1., steg, .75);
         float tuer = nase > 0. ? abs(x + 11.) : abs(abs(x) - 11.);
-        f = mix(f, vec3(.75, .78, .8), (1. - kante(.62, tuer)) * seite * kante(.95, z) * (1. - kante(3.3, z)) * (.4 + .6 * kante(.52, tuer)));
+        f = mix(f, wand * .82, (1. - kante(.62, tuer)) * seite * kante(.95, z) * (1. - kante(3.3, z)) * (.4 + .6 * kante(.52, tuer)));
         if (nase > 0.) {
           float scheibe = kante(7.4, x) * (1. - kante(10.2, x)) * kante(2.05 + (10.2 - x) * .22, z) * (1. - kante(1.18, abs(lokal.y)));
           glas = max(glas, scheibe);
           float lampe = kante(11.6, x) * kante(.95, z) * (1. - kante(1.3, z)) * kante(.42, abs(lokal.y)) * (1. - kante(.9, abs(lokal.y)));
-          glut = lampe;
+          glut = lampe; if (krumm > 0.) { f = mix(f, vec3(.36, .24, .10), kante(11.2, x)); glas *= 1. - kante(11.2, x); }
         }
       }
       f = mix(f, vec3(.07, .1, .14), glas);
       vec3 s = reflect(b, n); float rand = pow(1. - max(dot(-b, n), 0.), 4.), schatten = finster > .5 ? 0. : imLicht(weg, n);
       vec3 c = beleuchte(f, n, schatten) * mix(1., .55, finster);
-      if (teil == 0.) c = mix(c, himmel(normalize(vec3(s.xy, abs(s.z)))) * mix(1., .2, finster), (.02 + .4 * glas + .25 * rand * (1. - .8 * max(n.z, 0.))) * (.45 + .55 * schatten));
-      c = mix(c, vec3(.98, .83, .5), glas * step(abs(fract(lokal.x / 2.4) - .5), .4) * step(lokal.x, 5.) * (.12 + .6 * finster));
+      if (teil == 0.) c = mix(c, himmel(normalize(vec3(s.xy, abs(s.z)))) * mix(1., .2, finster), (.02 + .4 * glas + .28 * glanz + .25 * rand * (1. - .8 * max(n.z, 0.))) * (.45 + .55 * schatten));
+      c = mix(c, vec3(.98, .83, .5), glas * step(abs(fract(lokal.x / 2.4) - .5), .4) * step(lokal.x, 5.) * (.12 + .6 * max(finster, leucht)));
       c = mix(c, vorn > 0. ? vec3(1., .98, .88) * 1.2 : vec3(.95, .1, .08), glut);
       aus = vec4(imDunst(c, weg - auge), 1);
     }`);
-  const wagen = [false, true].map(nase => { const d = Float32Array.from(wagenform(nase)), feld = gl.createVertexArray(); gl.bindVertexArray(feld); puffer(d); felderSetzen([3, 3, 1]); gl.bindVertexArray(null); return { feld, ecken: d.length / 7 }; });
+  const wagen = [wagenform(false), wagenform(true), dampflok()].map(form => { const d = Float32Array.from(form), feld = gl.createVertexArray(); gl.bindVertexArray(feld); puffer(d); felderSetzen([3, 3, 1]); gl.bindVertexArray(null); return { feld, ecken: d.length / 7 }; });
   function zeichneZug(w, s, quer, richtung, laenge = WAGENZAHL) { // s = Zugspitze, richtung -1 = Gegenzug
+    const { id, wand, streif, sockel, dach, krumm = 0, leucht = 0, glanz = 0 } = ware(richtung > 0 ? kiosk.zug : 'ice'), dampf = id === 'dampf';
+    wagenprogramm.benutze({ wand, streif, sockel, dach, krumm, leucht, glanz });
     for (let i = 0; i < laenge; i++) {
       const m = s - richtung * (i + 0.5) * WAGEN - richtung * 0.3;
       if (m < 14 || m > strecke.laenge - 14) continue;
-      const ende = i === laenge - 1, dreh = ende ? -richtung : richtung, ort = t => { const [x, y, z, hx, hy] = an(t); return [x - hy * quer - w.kamera[0], y + hx * quer - w.kamera[1], z * w.hoch - w.bodenhoehe + 0.2]; };
+      const ende = i === laenge - 1 && !dampf, dreh = ende ? -richtung : richtung, ort = t => { const [x, y, z, hx, hy] = an(t); return [x - hy * quer - w.kamera[0], y + hx * quer - w.kamera[1], z * w.hoch - w.bodenhoehe + 0.2]; };
       const a = ort(m + dreh * 9), b = ort(m - dreh * 9), d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], l = Math.hypot(...d), x = d.map(v => v / l), e = Math.hypot(x[0], x[1]), y = [-x[1] / e, x[0] / e, 0], z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-      const nase = i === 0 || ende, f = wagen[+nase];
+      const nase = (i === 0 || ende) && !dampf, f = wagen[dampf && !i ? 2 : +nase];
       wagenprogramm.benutze({ ...w, mitte: a.map((v, j) => (v + b[j]) / 2), laengs: x, seite: y, auf: z, nase: +nase, vorn: ende ? 0 : 1, finster: +tunnelBei(m) });
       gl.bindVertexArray(f.feld); gl.drawArrays(gl.TRIANGLES, 0, f.ecken);
     }
